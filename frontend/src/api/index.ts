@@ -1,7 +1,9 @@
 export {
   fetchSessions,
+  fetchSessionCounts,
   fetchProcesses,
   fetchSessionDetail,
+  fetchSessionTurns,
   fetchSessionPlan,
   fetchFiles,
   fetchRemoteSessions,

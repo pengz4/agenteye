@@ -95,6 +95,11 @@ export interface SessionPlan {
   progress: PlanProgress | null;
 }
 
+export interface SessionCounts {
+  active: number;
+  previous: number;
+}
+
 /** Full response from GET /api/session/:id. */
 export interface SessionDetail {
   checkpoints: Checkpoint[];
@@ -103,6 +108,11 @@ export interface SessionDetail {
   recent_output: string[];
   tool_counts: ToolCount[];
   files: string[];
+}
+
+export interface SessionTurnsPage {
+  turns: Turn[];
+  has_earlier: boolean;
 }
 
 /** Map of session_id → ProcessInfo from GET /api/processes. */
@@ -273,6 +283,9 @@ export interface AgentTask {
     | "pending"
     | "generated"
     | "skipped";
+  repository?: string | null;
+  branch?: string | null;
+  session_short_id?: string | null;
 }
 
 export interface TaskSyncResult {

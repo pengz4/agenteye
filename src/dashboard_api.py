@@ -22,13 +22,13 @@ import sys
 import threading
 import time
 import urllib.request
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -41,6 +41,9 @@ from .claude_code import (
 from .claude_code import (
     get_claude_session_cwd,
     get_claude_session_detail,
+    get_claude_session_identities,
+    get_claude_session_turns,
+    get_claude_session_updates,
     get_claude_sessions,
     get_running_claude_sessions,
 )
@@ -71,6 +74,7 @@ from .obsidian_sync import ObsidianSync, ObsidianSyncConfig, discover_obsidian_v
 from .obsidian_workbench import get_obsidian_overview
 from .process_tracker import (
     focus_session_window,
+    get_cached_running_sessions,
     get_recent_output,
     get_running_sessions,
     get_session_event_data,
@@ -84,8 +88,10 @@ from .schemas import (
     PlanResponse,
     ProcessResponse,
     ServerInfoResponse,
+    SessionCountsResponse,
     SessionDetailResponse,
     SessionResponse,
+    SessionTurnsResponse,
     SettingsResponse,
     TaskMergeRequest,
     TaskResponse,
@@ -100,6 +106,9 @@ from .scout import (
     get_running_scout_sessions,
     get_scout_session_cwd,
     get_scout_session_detail,
+    get_scout_session_identities,
+    get_scout_session_turns,
+    get_scout_session_updates,
     get_scout_sessions,
 )
 from .sync import export_sessions, read_remote_sessions, resolve_sync_folder
@@ -109,6 +118,8 @@ logger = logging.getLogger(__name__)
 
 # Strict pattern for session IDs — UUID-like strings, optionally prefixed for non-Copilot sources
 _SESSION_ID_RE = re.compile(r"^(cc:|scout:)?[a-zA-Z0-9_-]+$")
+_MAX_ASSISTANT_EVENT_CACHE = 24
+_assistant_event_cache: OrderedDict[str, tuple[int, int, list[tuple[str, str]]]] = OrderedDict()
 
 # ── App setup ────────────────────────────────────────────────────────────────
 
@@ -190,6 +201,14 @@ def _sync_loop() -> None:
 
 def _task_sync_loop() -> None:
     """Reconcile active CLI tasks and synchronize Obsidian in the background."""
+    if not _get_task_store().list():
+        try:
+            with _task_sync_lock:
+                _reconcile_tasks()
+                _sync_tasks_to_obsidian()
+                _reconcile_achievement_handoff()
+        except Exception:
+            logger.exception("Initial background task synchronization failed")
     while not _task_sync_stop.wait(timeout=TASK_SYNC_INTERVAL):
         try:
             with _task_sync_lock:
@@ -890,13 +909,63 @@ def api_sessions():
     return _build_session_list()
 
 
+def _recent_session_ids(active_ids: set[str] | None = None) -> set[str]:
+    """Return recent visible session IDs without enriching session payloads."""
+    cutoff = datetime.now(UTC) - timedelta(days=5)
+    updates: dict[str, str] = {}
+    try:
+        db = get_db()
+        try:
+            rows = db.execute("SELECT id, updated_at FROM sessions").fetchall()
+            updates.update({str(row["id"]): str(row["updated_at"] or "") for row in rows})
+        finally:
+            db.close()
+    except FileNotFoundError:
+        if os.path.isdir(SESSION_STATE_DIR):
+            try:
+                for session_id in os.listdir(SESSION_STATE_DIR):
+                    events_file = os.path.join(SESSION_STATE_DIR, session_id, "events.jsonl")
+                    try:
+                        mtime = os.path.getmtime(events_file)
+                    except OSError:
+                        continue
+                    updates[session_id] = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
+            except OSError:
+                pass
+
+    updates.update(get_claude_session_updates())
+    updates.update(get_scout_session_updates())
+    recent: set[str] = set()
+    for session_id, value in updates.items():
+        try:
+            updated = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            continue
+        if updated >= cutoff:
+            recent.add(session_id)
+    if active_ids:
+        recent.update(active_ids & updates.keys())
+    return recent - _get_hidden_session_ids()
+
+
+@app.get("/api/session-counts", response_model=SessionCountsResponse)
+def api_session_counts(active_ids: str = ""):
+    """Return sidebar counts from indexed session metadata."""
+    supplied_active = {value.strip() for value in active_ids.split(",") if value.strip()}
+    recent_ids = _recent_session_ids(supplied_active)
+    active = len(supplied_active & recent_ids)
+    return {"active": active, "previous": len(recent_ids - supplied_active)}
+
+
 @app.get("/api/tasks", response_model=list[TaskResponse])
 def api_tasks(status: str | None = None):
     """List tracked tasks, optionally filtered by lifecycle status."""
     allowed = {"active", "awaiting_confirmation", "completed", "blocked"}
     if status is not None and status not in allowed:
         return JSONResponse({"error": "Invalid task status"}, status_code=400)
-    return _get_task_store().list(status)
+    return _enrich_tasks_from_session_store(_get_task_store().list(status))
 
 
 @app.get("/api/control-plane")
@@ -949,18 +1018,81 @@ def api_obsidian_overview():
 @app.post("/api/tasks/sync", response_model=TaskSyncResponse)
 def api_tasks_sync():
     """Reconcile current sessions and publish changed tasks."""
+    sessions = _build_session_list()
     with _task_sync_lock:
-        reconciled = _reconcile_tasks()
+        reconciled = _reconcile_tasks(sessions)
         obsidian_synced, obsidian_status = _sync_tasks_to_obsidian()
         achievement_linked, coach_staged = _reconcile_achievement_handoff()
     return {
-        "tasks": _get_task_store().list(),
+        "tasks": _enrich_tasks_with_sessions(_get_task_store().list(), sessions),
         "reconciled": len(reconciled),
         "obsidian_synced": obsidian_synced,
         "obsidian_status": obsidian_status,
         "achievement_linked": achievement_linked,
         "coach_staged": coach_staged,
     }
+
+
+def _enrich_tasks_from_session_store(tasks: list[dict]) -> list[dict]:
+    """Read task identity from indexed session metadata without scanning sessions."""
+    sessions: list[dict] = []
+    copilot_ids = [str(task["session_id"]) for task in tasks if task.get("source") == "copilot"]
+    if copilot_ids:
+        try:
+            db = get_db()
+        except FileNotFoundError:
+            db = None
+        if db is not None:
+            placeholders = ",".join("?" for _ in copilot_ids)
+            try:
+                rows = db.execute(
+                    f"SELECT id, repository, branch FROM sessions WHERE id IN ({placeholders})",
+                    copilot_ids,
+                ).fetchall()
+                sessions.extend(dict(row) for row in rows)
+            finally:
+                db.close()
+
+    claude_ids = {str(task["session_id"]) for task in tasks if task.get("source") == "claude"}
+    scout_ids = {str(task["session_id"]) for task in tasks if task.get("source") == "scout"}
+    if claude_ids:
+        sessions.extend(get_claude_session_identities(claude_ids))
+    if scout_ids:
+        sessions.extend(get_scout_session_identities(scout_ids))
+
+    running = get_cached_running_sessions()
+    sessions_by_id = {str(session["id"]): session for session in sessions}
+    for session_id in copilot_ids:
+        if session_id not in running:
+            continue
+        session = sessions_by_id.setdefault(session_id, {"id": session_id})
+        event = get_session_event_data(session_id, is_running=True)
+        if event.branch:
+            session["branch"] = event.branch
+        if event.repository:
+            session["repository"] = event.repository
+    return _enrich_tasks_with_sessions(tasks, sessions)
+
+
+def _enrich_tasks_with_sessions(tasks: list[dict], sessions: list[dict]) -> list[dict]:
+    """Attach stable session identity to tasks without persisting conversation data."""
+    sessions_by_id = {str(session["id"]): session for session in sessions}
+    enriched: list[dict] = []
+    for task in tasks:
+        session = sessions_by_id.get(str(task["session_id"]), {})
+        cwd = str(task.get("cwd") or "")
+        repository = session.get("repository")
+        if not repository and cwd:
+            repository = Path(cwd.replace("\\", "/")).name or None
+        enriched.append(
+            {
+                **task,
+                "repository": repository,
+                "branch": session.get("branch"),
+                "session_short_id": re.sub(r"^(cc:|scout:)", "", str(task["session_id"]))[:6],
+            }
+        )
+    return enriched
 
 
 @app.post("/api/task/{task_id}/confirm", response_model=TaskResponse)
@@ -1097,6 +1229,140 @@ def api_session_plan(session_id: str):
         "mtime": mtime,
         "progress": _calculate_plan_progress(content),
     }
+
+
+def _copilot_session_turns(session_id: str, *, before: int | None, limit: int) -> dict:
+    try:
+        db = get_db()
+    except FileNotFoundError:
+        return {"turns": [], "has_earlier": False}
+
+    params: list[object] = [session_id]
+    where = ""
+    if before is not None:
+        where = " AND turn_index < ?"
+        params.append(before)
+    params.append(limit + 1)
+    try:
+        rows = db.execute(
+            "SELECT turn_index, user_message, assistant_response "
+            "FROM turns WHERE session_id = ?"
+            f"{where} ORDER BY turn_index DESC LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        db.close()
+    page = list(rows)
+    has_earlier = len(page) > limit
+    if has_earlier:
+        page = page[:limit]
+    turns = [dict(row) for row in reversed(page)]
+    if any(not turn.get("assistant_response") for turn in turns):
+        recovered = _copilot_assistant_responses_from_events(session_id)
+        for turn in turns:
+            if turn.get("assistant_response") or not turn.get("user_message"):
+                continue
+            matches = [
+                response
+                for user_message, response in recovered
+                if user_message == turn["user_message"]
+            ]
+            if len(matches) == 1:
+                turn["assistant_response"] = matches[0] or None
+    return {
+        "turns": turns,
+        "has_earlier": has_earlier,
+    }
+
+
+def _copilot_assistant_responses_from_events(session_id: str) -> list[tuple[str, str]]:
+    """Recover visible assistant replies missing from the session-store turns."""
+    events_file = os.path.join(SESSION_STATE_DIR, session_id, "events.jsonl")
+    try:
+        stat = os.stat(events_file)
+    except OSError:
+        _assistant_event_cache.pop(events_file, None)
+        return []
+    cached = _assistant_event_cache.get(events_file)
+    if cached and cached[:2] == (stat.st_mtime_ns, stat.st_size):
+        _assistant_event_cache.move_to_end(events_file)
+        return cached[2]
+
+    user_order: list[str] = []
+    user_content: dict[str, str] = {}
+    replies: dict[str, list[str]] = {}
+    try:
+        with open(events_file, encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if '"user.message"' not in line and '"assistant.message"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                data = event.get("data", {})
+                if event.get("type") == "user.message":
+                    message_id = data.get("messageId")
+                    if isinstance(message_id, str):
+                        user_order.append(message_id)
+                        content = data.get("content")
+                        if isinstance(content, str):
+                            user_content[message_id] = content
+                    continue
+                if event.get("type") != "assistant.message":
+                    continue
+                originating_id = data.get("originatingMessageId")
+                content = data.get("content")
+                if not isinstance(originating_id, str) or not isinstance(content, str):
+                    continue
+                content = content.strip()
+                if not content:
+                    continue
+                current = replies.setdefault(originating_id, [])
+                if content not in current:
+                    current.append(content)
+    except OSError:
+        return []
+
+    responses = [
+        (
+            user_content.get(message_id, ""),
+            "\n\n".join(replies.get(message_id, [])),
+        )
+        for message_id in user_order
+    ]
+    _assistant_event_cache[events_file] = (
+        stat.st_mtime_ns,
+        stat.st_size,
+        responses,
+    )
+    while len(_assistant_event_cache) > _MAX_ASSISTANT_EVENT_CACHE:
+        _assistant_event_cache.popitem(last=False)
+    return responses
+
+
+@app.get(
+    "/api/session/{session_id:path}/turns",
+    response_model=SessionTurnsResponse,
+)
+def api_session_turns(
+    session_id: str,
+    before: int | None = None,
+    limit: int = Query(default=10, ge=1, le=20),
+):
+    """Return a bounded, chronological page of read-only conversation turns."""
+    err = _validate_session_id(session_id)
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    if session_id.startswith(CC_PREFIX):
+        return get_claude_session_turns(
+            session_id[len(CC_PREFIX) :],
+            before=before,
+            limit=limit,
+        )
+    if session_id.startswith(SCOUT_PREFIX):
+        return get_scout_session_turns(session_id, before=before, limit=limit)
+    return _copilot_session_turns(session_id, before=before, limit=limit)
 
 
 @app.get("/api/session/{session_id:path}", response_model=SessionDetailResponse)

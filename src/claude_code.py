@@ -349,24 +349,11 @@ def _build_restart_cmd(session_id: str, cwd: str) -> str:
 # ── Session detail ───────────────────────────────────────────────────────────
 
 
-def get_claude_session_detail(session_id: str) -> dict:
-    """Read detailed info for a single Claude Code session.
-
-    Parses the transcript JSONL to extract turns and tool counts.
-    session_id should be the raw ID (without the cc: prefix).
-    """
-    result: dict = {
-        "checkpoints": [],
-        "refs": [],
-        "turns": [],
-        "recent_output": [],
-        "tool_counts": [],
-        "files": [],
-    }
-
+def _read_claude_transcript(session_id: str) -> tuple[list[dict], Counter, set[str]]:
+    """Parse conversation turns and usage metadata from a Claude transcript."""
     transcript = _find_transcript(session_id)
     if not transcript:
-        return result
+        return [], Counter(), set()
 
     turns: list[dict] = []
     tool_counter: Counter = Counter()
@@ -425,7 +412,36 @@ def get_claude_session_detail(session_id: str) -> dict:
     except Exception as e:
         logger.debug("Error reading Claude transcript %s: %s", transcript, e)
 
-    # Return last 10 turns like Copilot detail does
+    return turns, tool_counter, files_seen
+
+
+def get_claude_session_turns(session_id: str, *, before: int | None, limit: int) -> dict:
+    """Return one bounded page of Claude conversation turns."""
+    turns, _tool_counter, _files_seen = _read_claude_transcript(session_id)
+    if before is not None:
+        turns = [turn for turn in turns if turn["turn_index"] < before]
+    page = turns[-(limit + 1) :]
+    has_earlier = len(page) > limit
+    if has_earlier:
+        page = page[1:]
+    return {"turns": page, "has_earlier": has_earlier}
+
+
+def get_claude_session_detail(session_id: str) -> dict:
+    """Read detailed info for a single Claude Code session.
+
+    Parses the transcript JSONL to extract turns and tool counts.
+    session_id should be the raw ID (without the cc: prefix).
+    """
+    result: dict = {
+        "checkpoints": [],
+        "refs": [],
+        "turns": [],
+        "recent_output": [],
+        "tool_counts": [],
+        "files": [],
+    }
+    turns, tool_counter, files_seen = _read_claude_transcript(session_id)
     result["turns"] = turns[-10:]
     result["tool_counts"] = [{"name": k, "count": v} for k, v in tool_counter.most_common(10)]
     result["files"] = sorted(files_seen)
@@ -454,6 +470,82 @@ def get_claude_session_cwd(session_id: str) -> str | None:
     return _cwd_from_transcript(transcript) or _decode_project_dir(
         os.path.basename(os.path.dirname(transcript))
     )
+
+
+def get_claude_session_identities(session_ids: set[str]) -> list[dict]:
+    """Read metadata for only the Claude sessions referenced by tasks."""
+    identities: list[dict] = []
+    for prefixed_id in sorted(session_ids):
+        raw_id = prefixed_id.removeprefix(SESSION_ID_PREFIX)
+        transcript = _find_transcript(raw_id)
+        if not transcript:
+            continue
+        project_path = os.path.dirname(transcript)
+        cwd = _cwd_from_transcript(transcript) or _decode_project_dir(
+            os.path.basename(project_path)
+        )
+        branch = ""
+        index_file = os.path.join(project_path, "sessions-index.json")
+        try:
+            with open(index_file, encoding="utf-8") as f:
+                entries = json.load(f).get("entries", [])
+        except (OSError, ValueError, TypeError):
+            entries = []
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("sessionId") != raw_id:
+                continue
+            cwd = entry.get("projectPath") or cwd
+            branch = entry.get("gitBranch") or ""
+            break
+        identities.append(
+            {
+                "id": prefixed_id,
+                "repository": _derive_repository(cwd),
+                "branch": branch,
+            }
+        )
+    return identities
+
+
+def get_claude_session_updates() -> dict[str, str]:
+    """Return lightweight session update timestamps without reading transcripts."""
+    updates: dict[str, str] = {}
+    if not os.path.isdir(CLAUDE_PROJECTS_DIR):
+        return updates
+    for project_dir_name in os.listdir(CLAUDE_PROJECTS_DIR):
+        project_path = os.path.join(CLAUDE_PROJECTS_DIR, project_dir_name)
+        if not os.path.isdir(project_path):
+            continue
+        index_file = os.path.join(project_path, "sessions-index.json")
+        indexed: set[str] = set()
+        try:
+            with open(index_file, encoding="utf-8") as f:
+                entries = json.load(f).get("entries", [])
+        except (OSError, ValueError, TypeError):
+            entries = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("sessionId"):
+                continue
+            raw_id = str(entry["sessionId"])
+            indexed.add(raw_id)
+            updates[SESSION_ID_PREFIX + raw_id] = str(
+                entry.get("modified") or entry.get("created") or ""
+            )
+        try:
+            for filename in os.listdir(project_path):
+                if not filename.endswith(".jsonl") or filename[:-6] in indexed:
+                    continue
+                path = os.path.join(project_path, filename)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                updates[SESSION_ID_PREFIX + filename[:-6]] = datetime.fromtimestamp(
+                    mtime, tz=UTC
+                ).isoformat()
+        except OSError:
+            continue
+    return updates
 
 
 def _extract_text_from_content(content) -> str:
