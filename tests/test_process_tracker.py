@@ -320,6 +320,18 @@ class TestGetSessionState:
             result = _get_session_state("sess-1")
         assert result["state"] == "idle"
 
+    def test_usage_checkpoint_after_turn_end_returns_idle(self, tmp_path):
+        events = [
+            {"type": "assistant.turn_end", "timestamp": "2026-01-01T00:00:00Z", "data": {}},
+            {"type": "session.usage_checkpoint", "timestamp": "2026-01-01T00:00:01Z", "data": {}},
+        ]
+        self._write_events(tmp_path, "sess-usage", events)
+
+        with patch("src.process_tracker.EVENTS_DIR", str(tmp_path)):
+            result = _get_session_state("sess-usage")
+
+        assert result["state"] == "idle"
+
     def test_stale_pending_tool_returns_waiting(self, tmp_path):
         old_time = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
         events = [
@@ -825,6 +837,11 @@ class TestUnixProcessMap:
     def test_find_terminal_returns_zero_when_none_found(self):
         proc_map = {4510: (1000, "bash"), 1000: (1, "launchd")}
         assert find_terminal_via_map(4510, proc_map, 5) == (0, "")
+
+    @pytest.mark.parametrize("host", ["tmux: server", "screen", "sshd"])
+    def test_find_terminal_recognizes_console_session_hosts(self, host):
+        proc_map = {4510: (1000, "bash"), 1000: (1, host)}
+        assert find_terminal_via_map(4510, proc_map, 5) == (1000, host)
 
     def test_find_terminal_respects_max_depth(self):
         # Terminal is 3 hops up but max_depth is 2 — should not be found
@@ -1346,6 +1363,32 @@ class TestGetRunningSessionsWindows:
         assert info.terminal_pid == 300
         assert info.terminal_name == "WindowsTerminal.exe"
 
+    @pytest.mark.parametrize("host", ["conhost.exe", "sshd.exe"])
+    def test_console_host_counts_as_attached(self, host):
+        procs = [
+            {
+                "ProcessId": 100,
+                "ParentProcessId": 200,
+                "Name": "copilot.exe",
+                "CommandLine": "copilot.exe --resume console-sess",
+                "CreatedUTC": "2026-02-25T21:14:56.0000000+00:00",
+            },
+            {
+                "ProcessId": 200,
+                "ParentProcessId": 0,
+                "Name": host,
+                "CommandLine": host,
+                "CreatedUTC": "2026-02-25T21:10:00.0000000+00:00",
+            },
+        ]
+        mock_result = MagicMock(returncode=0, stdout=json.dumps(procs))
+
+        with patch("src.process_tracker.subprocess.run", return_value=mock_result):
+            sessions = _get_running_sessions_windows()
+
+        assert sessions["console-sess"].terminal_pid == 200
+        assert sessions["console-sess"].terminal_name == host
+
     def test_powershell_failure_returns_empty(self):
         mock_result = MagicMock(returncode=1, stdout="")
 
@@ -1487,6 +1530,124 @@ class TestGetRunningSessions:
         assert result["sess-enrich"].state == "waiting"
         assert result["sess-enrich"].waiting_context == "Pick one"
         assert result["sess-enrich"].bg_tasks == 2
+
+    def test_drops_long_idle_process_leaked_by_closed_terminal(self, tmp_path):
+        now = datetime.now(UTC)
+        old_sid = "old-idle"
+        recent_sid = "recent-idle"
+        for sid, event_time in (
+            (old_sid, now - timedelta(days=8)),
+            (recent_sid, now - timedelta(minutes=5)),
+        ):
+            directory = tmp_path / sid
+            directory.mkdir()
+            (directory / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "assistant.turn_end",
+                        "timestamp": event_time.isoformat(),
+                        "data": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        idle = SessionState(
+            state="idle",
+            waiting_context="Session idle — waiting for user message",
+            bg_tasks=0,
+            bg_task_list=[],
+        )
+        with (
+            patch("src.process_tracker.sys.platform", "darwin"),
+            patch("src.process_tracker.EVENTS_DIR", str(tmp_path)),
+            patch(
+                "src.process_tracker._get_running_sessions_unix",
+                return_value={
+                    old_sid: ProcessInfo(pid=100),
+                    recent_sid: ProcessInfo(pid=200),
+                },
+            ),
+            patch("src.process_tracker._get_session_state", return_value=idle),
+        ):
+            result = get_running_sessions()
+
+        assert old_sid not in result
+        assert recent_sid in result
+
+    def test_resume_refreshes_stale_idle_process(self, tmp_path):
+        now = datetime.now(UTC)
+        sid = "resumed-old"
+        directory = tmp_path / sid
+        directory.mkdir()
+        events = [
+            {"type": "assistant.turn_end", "timestamp": (now - timedelta(days=8)).isoformat(), "data": {}},
+            {"type": "session.resume", "timestamp": (now - timedelta(minutes=5)).isoformat(), "data": {}},
+            {"type": "session.usage_checkpoint", "timestamp": now.isoformat(), "data": {}},
+        ]
+        (directory / "events.jsonl").write_text(
+            "".join(json.dumps(event) + "\n" for event in events),
+            encoding="utf-8",
+        )
+
+        idle = SessionState(
+            state="idle",
+            waiting_context="Session idle — waiting for user message",
+            bg_tasks=0,
+            bg_task_list=[],
+        )
+        with (
+            patch("src.process_tracker.sys.platform", "darwin"),
+            patch("src.process_tracker.EVENTS_DIR", str(tmp_path)),
+            patch(
+                "src.process_tracker._get_running_sessions_unix",
+                return_value={sid: ProcessInfo(pid=100)},
+            ),
+            patch("src.process_tracker._get_session_state", return_value=idle),
+        ):
+            result = get_running_sessions()
+
+        assert sid in result
+
+    def test_keeps_old_attached_and_integrated_sessions(self, tmp_path):
+        now = datetime.now(UTC)
+        for sid in ("old-attached", "old-integrated"):
+            directory = tmp_path / sid
+            directory.mkdir()
+            (directory / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "assistant.turn_end",
+                        "timestamp": (now - timedelta(days=8)).isoformat(),
+                        "data": {},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        idle = SessionState(
+            state="idle",
+            waiting_context="Session idle — waiting for user message",
+            bg_tasks=0,
+            bg_task_list=[],
+        )
+        with (
+            patch("src.process_tracker.sys.platform", "darwin"),
+            patch("src.process_tracker.EVENTS_DIR", str(tmp_path)),
+            patch(
+                "src.process_tracker._get_running_sessions_unix",
+                return_value={
+                    "old-attached": ProcessInfo(pid=100, terminal_pid=55),
+                    "old-integrated": ProcessInfo(pid=0),
+                },
+            ),
+            patch("src.process_tracker._get_session_state", return_value=idle),
+        ):
+            result = get_running_sessions()
+
+        assert "old-attached" in result
+        assert "old-integrated" in result
 
     def test_exception_returns_stale_cache(self):
         _running_cache.data = {"stale-sess": ProcessInfo(pid=42)}

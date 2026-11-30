@@ -78,6 +78,9 @@ MTIME_ACTIVE_THRESHOLD = 120
 considered active even without a matched process.  Covers VS Code integrated
 Copilot CLI sessions which don't spawn a standalone copilot.exe."""
 
+STALE_IDLE_SESSION_THRESHOLD = 5 * 24 * 60 * 60
+"""Detached Unix/WSL idle sessions older than 5d are treated as leaked/orphaned."""
+
 # ── Subprocess timeouts (seconds) ────────────────────────────────────────────
 
 POWERSHELL_TIMEOUT = 30
@@ -142,6 +145,8 @@ TERMINAL_NAMES: frozenset[str] = frozenset(
         "tabby.exe",
         "kitty.exe",
         "fluent-terminal.exe",
+        "conhost.exe",
+        "sshd.exe",
         # Windows IDEs
         "code.exe",
         "cursor.exe",
@@ -171,6 +176,10 @@ UNIX_TERMINAL_SUBSTRINGS: tuple[str, ...] = (
     "hyper",
     "wezterm",
     "windowserver",
+    "tmux",
+    "screen",
+    "sshd",
+    "mosh",
 )
 """Substrings checked against Unix process names to identify terminals."""
 
