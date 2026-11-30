@@ -28,6 +28,8 @@ export {
   startCoach,
   fetchMemoryOverview,
   fetchObsidianOverview,
+  fetchSkillFeedbackOverview,
+  acknowledgeSkillFeedback,
   requestAchievementReview,
   skipAchievement,
   requestCoachPractice,

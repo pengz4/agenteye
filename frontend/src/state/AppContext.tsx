@@ -37,6 +37,7 @@ export type Tab =
   | "active"
   | "previous"
   | "tasks"
+  | "skills"
   | "memory"
   | "obsidian"
   | "timeline"
@@ -52,6 +53,7 @@ const VALID_TABS: Tab[] = [
   "active",
   "previous",
   "tasks",
+  "skills",
   "memory",
   "obsidian",
   "timeline",

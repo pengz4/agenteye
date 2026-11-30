@@ -295,3 +295,41 @@ class ObsidianOverviewResponse(BaseModel):
     achievements: dict[str, int] = Field(default_factory=dict)
     recent_notes: list[ObsidianNoteSummary] = Field(default_factory=list)
     links: dict[str, str] = Field(default_factory=dict)
+
+
+class SkillFeedbackRecommendation(BaseModel):
+    fingerprint: str
+    skill: str
+    issue_type: str = ""
+    summary: str = ""
+    count: int = 0
+    window_days: int = 7
+    threshold: int = 5
+    first_seen_at: str = ""
+    last_seen_at: str = ""
+    status: str
+    suggested_action: str = ""
+
+
+class SkillFeedbackIssue(BaseModel):
+    timestamp: str
+    skill: str
+    issue_type: str
+    fingerprint: str
+    tool_name: str = ""
+    summary: str
+
+
+class SkillFeedbackOverviewResponse(BaseModel):
+    status: str
+    window_days: int = 7
+    threshold: int = 5
+    updated_at: str = ""
+    pending_count: int = 0
+    acknowledged_count: int = 0
+    expired_count: int = 0
+    recent_issue_count: int = 0
+    affected_skill_count: int = 0
+    issue_type_counts: dict[str, int] = Field(default_factory=dict)
+    recommendations: list[SkillFeedbackRecommendation] = Field(default_factory=list)
+    recent_issues: list[SkillFeedbackIssue] = Field(default_factory=list)

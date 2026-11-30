@@ -72,7 +72,61 @@ describe("App", () => {
       name: "Workspace navigation",
     });
     expect(within(navigation).getByRole("button", { name: /Task Review/ })).toBeInTheDocument();
+    expect(within(navigation).getByRole("button", { name: /Skill Review/ })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Active sessions" })).toBeInTheDocument();
+  });
+
+  it("opens the Skill Review workspace panel", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      let payload: unknown = {};
+      if (String(url).includes("/api/skill-feedback-overview")) {
+        payload = {
+          status: "configured",
+          window_days: 7,
+          threshold: 5,
+          updated_at: "2026-11-30T08:00:00Z",
+          pending_count: 0,
+          acknowledged_count: 0,
+          expired_count: 0,
+          recent_issue_count: 0,
+          affected_skill_count: 0,
+          issue_type_counts: {},
+          recommendations: [],
+          recent_issues: [],
+        };
+      } else if (String(url).includes("/api/session-counts")) {
+        payload = { active: 0, previous: 0 };
+      } else if (
+        String(url).includes("/api/sessions")
+        || String(url).includes("/api/remote-sessions")
+      ) {
+        payload = [];
+      } else if (String(url).includes("/api/processes")) {
+        payload = {};
+      } else if (String(url).includes("/api/control-plane")) {
+        payload = { runtimes: [] };
+      } else if (String(url).includes("/api/tasks")) {
+        payload = [];
+      } else if (String(url).includes("/api/server-info")) {
+        payload = { pid: 1, port: "5112", sync_folder: null, log_file: "", log_level: "INFO" };
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: () => Promise.resolve(payload),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+    fireEvent.click(
+      screen.getByRole("navigation", { name: "Workspace navigation" })
+        .querySelector('[data-tab="skills"]') as HTMLElement,
+    );
+
+    expect(screen.getByRole("heading", { name: "Skill Review" })).toBeInTheDocument();
+    expect(await screen.findByText("Skill Feedback Health")).toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 
   it("removes session search and widgets from Task Review", async () => {

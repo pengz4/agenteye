@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import MemoryWorkbench from "../components/MemoryWorkbench";
 import ObsidianWorkbench from "../components/ObsidianWorkbench";
+import SkillReviewWorkbench from "../components/SkillReviewWorkbench";
 
 
 describe("MemoryWorkbench", () => {
@@ -54,6 +55,88 @@ describe("MemoryWorkbench", () => {
     expect(screen.queryByText("Archived", { selector: ".workbench-row span" })).not.toBeInTheDocument();
     expect(screen.getByText("Persist AgentEye workflow")).toBeInTheDocument();
     expect(screen.queryByText(/PRIVATE BODY/)).not.toBeInTheDocument();
+  });
+
+  describe("SkillReviewWorkbench", () => {
+    it("shows recurring evidence and approves only a pending optimization review", async () => {
+      const acknowledge = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+      render(
+        <SkillReviewWorkbench
+          overview={{
+            status: "configured",
+            window_days: 7,
+            threshold: 5,
+            updated_at: "2026-11-30T08:05:00+00:00",
+            pending_count: 1,
+            acknowledged_count: 0,
+            expired_count: 0,
+            recent_issue_count: 6,
+            affected_skill_count: 1,
+            issue_type_counts: { tool_failure: 6 },
+            recommendations: [
+              {
+                fingerprint: "a".repeat(24),
+                skill: "systematic-debugging",
+                issue_type: "tool_failure",
+                summary: "Bash failed.",
+                count: 5,
+                window_days: 7,
+                threshold: 5,
+                first_seen_at: "2026-11-25T08:00:00+00:00",
+                last_seen_at: "2026-11-30T08:00:00+00:00",
+                status: "pending",
+                suggested_action: "Review systematic-debugging with darwin-skill.",
+              },
+            ],
+            recent_issues: [
+              {
+                timestamp: "2026-11-30T08:00:00+00:00",
+                skill: "systematic-debugging",
+                issue_type: "tool_failure",
+                fingerprint: "a".repeat(24),
+                tool_name: "bash",
+                summary: "Bash failed.",
+              },
+            ],
+          }}
+          onAcknowledge={acknowledge}
+        />,
+      );
+
+      expect(screen.getByText("Skill Feedback Health")).toBeInTheDocument();
+      expect(screen.getByText("5 distinct sessions")).toBeInTheDocument();
+      expect(screen.getAllByText("Bash failed.").length).toBeGreaterThan(0);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Approve optimization review" }),
+      );
+      await waitFor(() => expect(acknowledge).toHaveBeenCalledWith("a".repeat(24)));
+      expect(screen.getByText(/does not modify the skill/i)).toBeInTheDocument();
+      vi.unstubAllGlobals();
+    });
+
+    it("shows an explicit empty state when the feedback ledger is not configured", () => {
+      render(
+        <SkillReviewWorkbench
+          overview={{
+            status: "not_configured",
+            window_days: 7,
+            threshold: 5,
+            updated_at: "",
+            pending_count: 0,
+            acknowledged_count: 0,
+            expired_count: 0,
+            recent_issue_count: 0,
+            affected_skill_count: 0,
+            issue_type_counts: {},
+            recommendations: [],
+            recent_issues: [],
+          }}
+        />,
+      );
+
+      expect(screen.getByText("Skill feedback ledger is not configured.")).toBeInTheDocument();
+    });
   });
 });
 

@@ -22,6 +22,7 @@ const NAV_GROUPS: {
     label: "Review & knowledge",
     items: [
       { key: "tasks", label: "Task Review", icon: "✓", title: "Review and confirm completed tasks" },
+      { key: "skills", label: "Skill Review", icon: "◇", title: "Review recurring skill feedback" },
       { key: "memory", label: "Memory", icon: "◇", title: "Personal Memory overview" },
       { key: "obsidian", label: "Obsidian", icon: "▤", title: "Vault and note synchronization" },
     ],

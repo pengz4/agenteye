@@ -245,6 +245,44 @@ export interface ObsidianOverview {
   links: Record<string, string>;
 }
 
+export interface SkillFeedbackRecommendation {
+  fingerprint: string;
+  skill: string;
+  issue_type: string;
+  summary: string;
+  count: number;
+  window_days: number;
+  threshold: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  status: "pending" | "acknowledged" | "expired";
+  suggested_action: string;
+}
+
+export interface SkillFeedbackIssue {
+  timestamp: string;
+  skill: string;
+  issue_type: string;
+  fingerprint: string;
+  tool_name: string;
+  summary: string;
+}
+
+export interface SkillFeedbackOverview {
+  status: "configured" | "not_configured";
+  window_days: number;
+  threshold: number;
+  updated_at: string;
+  pending_count: number;
+  acknowledged_count: number;
+  expired_count: number;
+  recent_issue_count: number;
+  affected_skill_count: number;
+  issue_type_counts: Record<string, number>;
+  recommendations: SkillFeedbackRecommendation[];
+  recent_issues: SkillFeedbackIssue[];
+}
+
 export type AgentTaskStatus =
   | "active"
   | "awaiting_confirmation"

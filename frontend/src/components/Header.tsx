@@ -15,6 +15,7 @@ const BREADCRUMB_LABELS = {
   active: "Active sessions",
   previous: "Previous sessions",
   tasks: "Task Review",
+  skills: "Skill Review",
   memory: "Memory",
   obsidian: "Obsidian",
   timeline: "Timeline",
