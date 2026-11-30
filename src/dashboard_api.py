@@ -726,6 +726,97 @@ def _sessions_from_events() -> list[dict]:
 
 # ── API Routes ───────────────────────────────────────────────────────────────
 
+_TEMP_SESSION_RE = re.compile(r"^/tmp/tmp[a-z0-9]{8}$", re.IGNORECASE)
+
+
+def _is_internal_copilot_session(item: dict) -> bool:
+    """Identify one-shot probes and scheduled skill invocations from session metadata."""
+    if item.get("source") != "copilot":
+        return False
+
+    cwd = str(item.get("cwd") or "").rstrip("/")
+    turn_count = int(item.get("turn_count") or 0)
+    title = str(item.get("title") or item.get("summary") or "").strip()
+    no_repository = not item.get("repository") and not item.get("branch")
+
+    if (
+        _TEMP_SESSION_RE.fullmatch(cwd)
+        and no_repository
+        and turn_count <= 1
+        and _short_lived_internal_session(item)
+    ):
+        return True
+
+    if (
+        cwd == str(Path.home())
+        and re.fullmatch(r"Reply exactly READY\.?", title, re.IGNORECASE)
+        and turn_count <= 1
+        and no_repository
+        and _short_lived_internal_session(item)
+    ):
+        return True
+
+    skill_root = str(Path.home() / ".copilot" / "skills")
+    if (
+        cwd.startswith(skill_root + os.sep)
+        and title.startswith(f"Read and follow {cwd}{os.sep}SKILL.md")
+        and turn_count <= 1
+        and no_repository
+    ):
+        return True
+    return False
+
+
+def _short_lived_internal_session(item: dict) -> bool:
+    try:
+        created = datetime.fromisoformat(str(item["created_at"]).replace("Z", "+00:00"))
+        updated = datetime.fromisoformat(str(item["updated_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError):
+        return False
+    duration = (updated - created).total_seconds()
+    return 0 <= duration <= 300
+
+
+def _reviewable_tasks(tasks: list[dict]) -> list[dict]:
+    """Exclude internal automation without deleting durable session evidence."""
+    internal_ids = set(_internal_session_metadata(list(tasks)))
+    return [task for task in tasks if task.get("session_id") not in internal_ids]
+
+
+def _internal_session_metadata(tasks: list[dict]) -> dict[str, dict]:
+    """Resolve only task-linked Copilot sessions for internal automation checks."""
+    session_ids = list(
+        {
+            str(task["session_id"])
+            for task in tasks
+            if task.get("source") == "copilot" and task.get("session_id")
+        }
+    )
+    if not session_ids:
+        return {}
+    try:
+        db = get_db()
+    except FileNotFoundError:
+        return {}
+    placeholders = ",".join("?" for _ in session_ids)
+    try:
+        rows = db.execute(
+            "SELECT s.id, s.cwd, s.repository, s.branch, s.summary, "
+            "s.created_at, s.updated_at, "
+            "(SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_count "
+            f"FROM sessions s WHERE s.id IN ({placeholders})",
+            session_ids,
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        db.close()
+    return {
+        str(row["id"]): dict(row)
+        for row in rows
+        if _is_internal_copilot_session({**dict(row), "source": "copilot"})
+    }
+
 
 def _task_source_message(session: dict) -> tuple[str, int]:
     """Use session metadata plus turn count without exporting raw turn content."""
@@ -756,7 +847,7 @@ def _reconcile_tasks(sessions: list[dict] | None = None) -> list[dict]:
     reconciled: list[dict] = []
 
     for session in sessions:
-        if not session.get("is_running"):
+        if not session.get("is_running") or _is_internal_copilot_session(session):
             continue
         message, turn_index = _task_source_message(session)
         reconciled.append(
@@ -819,7 +910,7 @@ def _sync_tasks_to_obsidian(*, read_feedback: bool = True) -> tuple[int, str]:
     store = _get_task_store()
     synced = 0
     with _task_sync_lock:
-        for task in store.list():
+        for task in _reviewable_tasks(store.list()):
             if read_feedback:
                 checked = writer.read_daily_task_completion(task)
                 if checked is True and task["status"] != "completed":
@@ -851,7 +942,7 @@ def _reconcile_achievement_handoff() -> tuple[int, int]:
     mode = _coach_mode()
 
     with _task_sync_lock:
-        for task in store.list():
+        for task in _reviewable_tasks(store.list()):
             source_key = task.get("achievement_source_key")
             if not source_key:
                 continue
@@ -965,7 +1056,8 @@ def api_tasks(status: str | None = None):
     allowed = {"active", "awaiting_confirmation", "completed", "blocked"}
     if status is not None and status not in allowed:
         return JSONResponse({"error": "Invalid task status"}, status_code=400)
-    return _enrich_tasks_from_session_store(_get_task_store().list(status))
+    tasks = _reviewable_tasks(_get_task_store().list(status))
+    return _enrich_tasks_from_session_store(tasks)
 
 
 @app.get("/api/control-plane")
@@ -1001,7 +1093,7 @@ def api_memory_overview():
 @app.get("/api/obsidian-overview", response_model=ObsidianOverviewResponse)
 def api_obsidian_overview():
     """Return aggregate Vault, Git, task, and achievement status."""
-    tasks = _get_task_store().list()
+    tasks = _reviewable_tasks(_get_task_store().list())
     pending_keys = {
         str(task["achievement_source_key"])
         for task in tasks
@@ -1024,7 +1116,10 @@ def api_tasks_sync():
         obsidian_synced, obsidian_status = _sync_tasks_to_obsidian()
         achievement_linked, coach_staged = _reconcile_achievement_handoff()
     return {
-        "tasks": _enrich_tasks_with_sessions(_get_task_store().list(), sessions),
+        "tasks": _enrich_tasks_with_sessions(
+            _reviewable_tasks(_get_task_store().list()),
+            sessions,
+        ),
         "reconciled": len(reconciled),
         "obsidian_synced": obsidian_synced,
         "obsidian_status": obsidian_status,

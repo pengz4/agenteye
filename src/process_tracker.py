@@ -34,6 +34,7 @@ from .constants import (
     PS_TIMEOUT,
     RUNNING_CACHE_TTL,
     SESSION_STATE_DIR,
+    STALE_IDLE_SESSION_THRESHOLD,
     TERMINAL_NAMES,
     UNIX_TERMINAL_SUBSTRINGS,
 )
@@ -59,6 +60,11 @@ NON_CONVERSATIONAL_EVENTS = frozenset(
         "session.start",
         "session.resume",
         "session.shutdown",
+        "session.permissions_changed",
+        "session.auto_mode_resolved",
+        "session.usage_record",
+        "session.usage_checkpoint",
+        "instruction.update",
         "session.model_change",
         "session.mode_changed",
         "session.task_complete",
@@ -271,6 +277,42 @@ def _get_session_state(session_id) -> SessionState:
             state="thinking", waiting_context="", bg_tasks=bg, bg_task_list=bg_task_list
         )
     return SessionState(state="unknown", waiting_context="", bg_tasks=bg, bg_task_list=bg_task_list)
+
+
+def _is_stale_idle_session(
+    session_id: str,
+    info: ProcessInfo,
+    now: datetime | None = None,
+) -> bool:
+    """Return True when a process-backed idle session is likely orphaned."""
+    if info.pid <= 0 or info.terminal_pid > 0 or info.state != "idle":
+        return False
+    current = now or datetime.now(UTC)
+    events = _read_recent_events(session_id, 30)
+    for event in reversed(events):
+        event_type = event.get("type")
+        if event_type == "session.resume":
+            timestamp = event.get("timestamp")
+            if not isinstance(timestamp, str):
+                return False
+            try:
+                resumed = _parse_iso_timestamp(timestamp)
+            except (ValueError, TypeError):
+                return False
+            age = float((current - resumed).total_seconds())
+            return bool(age >= STALE_IDLE_SESSION_THRESHOLD)
+        if event_type in NON_CONVERSATIONAL_EVENTS:
+            continue
+        timestamp = event.get("timestamp")
+        if not isinstance(timestamp, str):
+            return False
+        try:
+            latest = _parse_iso_timestamp(timestamp)
+        except (ValueError, TypeError):
+            return False
+        age = float((current - latest).total_seconds())
+        return bool(age >= STALE_IDLE_SESSION_THRESHOLD)
+    return False
 
 
 def _parse_mcp_servers(cmdline):
@@ -985,6 +1027,9 @@ def get_running_sessions() -> dict[str, ProcessInfo]:
                 info.waiting_context = ss["waiting_context"]
                 info.bg_tasks = ss["bg_tasks"]
                 info.bg_task_list = ss["bg_task_list"]
+            sessions = {
+                sid: info for sid, info in sessions.items() if not _is_stale_idle_session(sid, info)
+            }
 
             # On Windows, populate window_title from WT tab titles (via UIA)
             if sys.platform == "win32":

@@ -54,6 +54,141 @@ def test_task_sync_creates_task_from_latest_user_turn(client, tmp_path):
     assert task["last_turn_index"] == 0
 
 
+def test_task_sync_ignores_internal_copilot_sessions(client, tmp_path):
+    sessions = [
+        {
+            **ACTIVE_SESSION,
+            "id": "temp-probe",
+            "cwd": "/tmp/tmp3ejzfy3a",
+            "summary": "Use the MCP list_views tool and report only success.",
+            "created_at": "2026-11-20T08:00:00Z",
+            "updated_at": "2026-11-20T08:00:06Z",
+            "turn_count": 1,
+        },
+        {
+            **ACTIVE_SESSION,
+            "id": "root-probe",
+            "cwd": "/root",
+            "summary": "Reply exactly READY.",
+            "created_at": "2026-11-20T08:00:00Z",
+            "updated_at": "2026-11-20T08:00:07Z",
+            "turn_count": 1,
+        },
+        {
+            **ACTIVE_SESSION,
+            "id": "skill-run",
+            "cwd": "/root/.copilot/skills/daily-outlook-todo",
+            "summary": (
+                "Read and follow /root/.copilot/skills/daily-outlook-todo/SKILL.md "
+                "for date 2026-11-20."
+            ),
+            "turn_count": 1,
+        },
+        {
+            **ACTIVE_SESSION,
+            "id": "real-session",
+            "cwd": "/tmp/tmp-real-project",
+            "summary": "Fix the temporary checkout",
+            "turn_count": 1,
+        },
+    ]
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tmp_path / "tasks.db")),
+        patch("src.dashboard_api._build_session_list", return_value=sessions),
+        patch("src.dashboard_api.api_session_detail", side_effect=lambda _sid: _session_detail()),
+    ):
+        response = client.post("/api/tasks/sync")
+
+    assert response.status_code == 200
+    assert [task["session_id"] for task in response.json()["tasks"]] == ["real-session"]
+
+
+def test_task_list_hides_existing_internal_sessions(client, tmp_path):
+    tasks_path = tmp_path / "tasks.db"
+    store = TaskStore(tasks_path)
+    store.reconcile_session(
+        session_id="temp-probe",
+        source="copilot",
+        title="Read /tmp/tmp123456/input.txt and create /tmp/tmp123456/output.txt",
+        turn_index=0,
+        cwd="/tmp/tmp123456",
+        is_running=False,
+        session_state="idle",
+    )
+    store.reconcile_session(
+        session_id="skill-run",
+        source="copilot",
+        title=(
+            "Read and follow /root/.copilot/skills/daily-outlook-todo/SKILL.md "
+            "for date 2026-11-20."
+        ),
+        turn_index=0,
+        cwd="/root/.copilot/skills/daily-outlook-todo",
+        is_running=False,
+        session_state="idle",
+    )
+    store.reconcile_session(
+        session_id="root-probe",
+        source="copilot",
+        title="Reply exactly READY.",
+        turn_index=0,
+        cwd="/root",
+        is_running=False,
+        session_state="idle",
+    )
+    store.reconcile_session(
+        session_id="real-session",
+        source="copilot",
+        title="Fix the temporary checkout",
+        turn_index=0,
+        cwd="/tmp/tmp-real-project",
+        is_running=False,
+        session_state="idle",
+    )
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tasks_path)),
+        patch(
+            "src.dashboard_api._internal_session_metadata",
+            return_value={
+                "temp-probe": {"id": "temp-probe"},
+                "skill-run": {"id": "skill-run"},
+                "root-probe": {"id": "root-probe"},
+            },
+        ),
+    ):
+        response = client.get("/api/tasks")
+
+    assert response.status_code == 200
+    assert [task["session_id"] for task in response.json()] == ["real-session"]
+
+
+def test_internal_existing_task_still_reaches_terminal_state(client, tmp_path):
+    tasks_path = tmp_path / "tasks.db"
+    store = TaskStore(tasks_path)
+    task = store.reconcile_session(
+        session_id="temp-probe",
+        source="copilot",
+        title="Temporary MCP probe",
+        turn_index=0,
+        cwd="/tmp/tmp3ejzfy3a",
+        is_running=True,
+        session_state="working",
+    )
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tasks_path)),
+        patch("src.dashboard_api._build_session_list", return_value=[]),
+        patch(
+            "src.dashboard_api._internal_session_metadata",
+            return_value={"temp-probe": {"id": "temp-probe"}},
+        ),
+    ):
+        response = client.post("/api/tasks/sync")
+
+    assert response.status_code == 200
+    assert response.json()["tasks"] == []
+    assert store.get(task["id"])["status"] == "awaiting_confirmation"
+
+
 def test_task_sync_enriches_session_identity(client, tmp_path):
     session = {
         **ACTIVE_SESSION,
