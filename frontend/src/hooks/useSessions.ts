@@ -4,6 +4,7 @@ import { BACKGROUND_POLL_MS, PROCESS_POLL_MS, SESSION_POLL_MS } from "../constan
 import { useAppState, useAppDispatch } from "../state";
 import { computeStatusChanges } from "../utils";
 import type { ProcessMap } from "../types";
+import { writeSessionCache } from "../state/sessionCache";
 
 /**
  * Polling driver for sessions and process state.
@@ -38,6 +39,7 @@ export function useSessions(
         fetchSessions(),
         fetchProcesses(),
       ]);
+      writeSessionCache(sess, procs);
       dispatch({ type: "SET_SESSIONS", sessions: sess });
       checkTransitions(prevProcesses.current, procs);
       recordStatusChanges(prevProcesses.current, procs, sess);

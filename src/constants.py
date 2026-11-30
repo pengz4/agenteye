@@ -41,6 +41,7 @@ ACHIEVEMENT_INTAKE_OUTBOX = os.path.join(
     COPILOT_DIR, "agenteye", "achievement-intake-requests.jsonl"
 )
 AI_COACH_OUTBOX = os.path.join(COPILOT_DIR, "agenteye", "ai-coach-requests.jsonl")
+SKILL_FEEDBACK_ROOT = os.path.join(COPILOT_DIR, "skill-feedback")
 DEFAULT_PLAN_FILES: tuple[str, ...] = ("PLAN.md", "TASK.md", "plan.md", "docs/PLAN.md")
 
 # Log directory uses OS-standard location via platformdirs:

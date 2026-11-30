@@ -1003,9 +1003,76 @@ button.hamburger-item {
   background: transparent; color: inherit; text-align: left; cursor: pointer;
 }
 .workbench-link:hover { background: var(--surface2); }
+.skill-review-list {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+.skill-review-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.skill-review-card-head,
+.skill-review-confirmation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.skill-review-card-head > div {
+  display: grid;
+  gap: 2px;
+}
+.skill-review-card-head small,
+.skill-review-confirmation small,
+.skill-review-evidence {
+  color: var(--text2);
+  font-size: 11px;
+}
+.skill-review-card p {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+.skill-review-card .skill-review-action {
+  padding: 9px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface2);
+  color: var(--text2);
+}
+.skill-review-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.skill-review-evidence code {
+  margin-left: auto;
+}
+.skill-review-status {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 600;
+}
+.skill-review-status.pending { color: var(--yellow); }
+.skill-review-status.acknowledged { color: var(--green); }
+.skill-review-status.expired { color: var(--text2); }
+.skill-review-events { margin-top: 14px; }
 @media (max-width: 760px) {
   .workbench-grid { grid-template-columns: 1fr; }
   .workbench-wide { grid-column: auto; }
+  .skill-review-card-head,
+  .skill-review-confirmation {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .skill-review-evidence code { margin-left: 0; }
 }
 
 /* ===== CONTAINER ===== */

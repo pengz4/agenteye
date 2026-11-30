@@ -26,6 +26,7 @@ import { ToastContainer } from "./Toast";
 import TaskList from "./TaskList";
 import MemoryWorkbench from "./MemoryWorkbench";
 import ObsidianWorkbench from "./ObsidianWorkbench";
+import SkillReviewWorkbench from "./SkillReviewWorkbench";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 import WorkspaceToolbar from "./WorkspaceToolbar";
 
@@ -44,6 +45,10 @@ const PAGE_META: Record<Tab, { title: string; description: string }> = {
   tasks: {
     title: "Task Review",
     description: "Confirm, reopen, split, or hand off completed logical tasks.",
+  },
+  skills: {
+    title: "Skill Review",
+    description: "Review recurring skill evidence and approve optimization evaluation.",
   },
   memory: {
     title: "Memory",
@@ -237,6 +242,12 @@ function Dashboard() {
             className={`tab-panel ${currentTab === "memory" ? "active" : ""}`}
           >
             {currentTab === "memory" && <MemoryWorkbench />}
+          </div>
+
+          <div
+            className={`tab-panel ${currentTab === "skills" ? "active" : ""}`}
+          >
+            {currentTab === "skills" && <SkillReviewWorkbench />}
           </div>
 
           <div

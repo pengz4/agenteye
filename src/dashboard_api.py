@@ -93,6 +93,7 @@ from .schemas import (
     SessionResponse,
     SessionTurnsResponse,
     SettingsResponse,
+    SkillFeedbackOverviewResponse,
     TaskMergeRequest,
     TaskResponse,
     TaskSplitRequest,
@@ -110,6 +111,10 @@ from .scout import (
     get_scout_session_turns,
     get_scout_session_updates,
     get_scout_sessions,
+)
+from .skill_feedback_workbench import (
+    acknowledge_skill_feedback,
+    get_skill_feedback_overview,
 )
 from .sync import export_sessions, read_remote_sessions, resolve_sync_folder
 from .task_store import TaskStore
@@ -1105,6 +1110,32 @@ def api_obsidian_overview():
         git_async=True,
         queued_intake=_get_achievement_bridge().queued_intake_count(pending_keys),
     )
+
+
+@app.get(
+    "/api/skill-feedback-overview",
+    response_model=SkillFeedbackOverviewResponse,
+)
+def api_skill_feedback_overview():
+    """Return a privacy-safe summary of recurring skill feedback."""
+    return get_skill_feedback_overview()
+
+
+@app.post("/api/skill-feedback/{fingerprint}/acknowledge", response_model=ActionResponse)
+def api_acknowledge_skill_feedback(fingerprint: str):
+    """Mark a pending recommendation reviewed without modifying the skill."""
+    if not acknowledge_skill_feedback(fingerprint):
+        return JSONResponse(
+            {
+                "success": False,
+                "message": "No pending skill feedback recommendation matched.",
+            },
+            status_code=404,
+        )
+    return {
+        "success": True,
+        "message": "Optimization review acknowledged; skill files were not changed.",
+    }
 
 
 @app.post("/api/tasks/sync", response_model=TaskSyncResponse)

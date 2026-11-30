@@ -25,6 +25,7 @@ import type {
   ControlPlaneOverview,
   MemoryOverview,
   ObsidianOverview,
+  SkillFeedbackOverview,
 } from "../types";
 
 /** Read the auth token injected by the server into the HTML page. */
@@ -135,6 +136,18 @@ export function fetchMemoryOverview(): Promise<MemoryOverview> {
 
 export function fetchObsidianOverview(): Promise<ObsidianOverview> {
   return get<ObsidianOverview>("/api/obsidian-overview");
+}
+
+export function fetchSkillFeedbackOverview(): Promise<SkillFeedbackOverview> {
+  return get<SkillFeedbackOverview>("/api/skill-feedback-overview");
+}
+
+export function acknowledgeSkillFeedback(
+  fingerprint: string,
+): Promise<{ success: boolean; message: string }> {
+  return post(
+    `/api/skill-feedback/${encodeURIComponent(fingerprint)}/acknowledge`,
+  );
 }
 
 export function confirmTask(id: string): Promise<AgentTask> {
