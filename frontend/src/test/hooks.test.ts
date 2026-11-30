@@ -448,6 +448,7 @@ describe("useNotifications", () => {
 // ── useSessions ──────────────────────────────────────────────────────────────
 
 import { useSessions } from "../hooks/useSessions";
+import type { ProcessMap, Session } from "../types";
 
 describe("useSessions", () => {
   beforeEach(() => {
@@ -485,6 +486,99 @@ describe("useSessions", () => {
 
     expect(mockFetch).toHaveBeenCalledWith("/api/sessions?token=test-token");
     expect(mockFetch).toHaveBeenCalledWith("/api/processes?token=test-token");
+  });
+
+  it("serves cached data immediately, then replaces and rewrites it after refresh", async () => {
+    const cachedSession = {
+      id: "cached-session",
+      cwd: "/workspace",
+      repository: "acme/project",
+      branch: "main",
+      summary: "Cached",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+      created_ago: "5 minutes ago",
+      time_ago: "just now",
+      turn_count: 4,
+      file_count: 2,
+      checkpoint_count: 1,
+      is_running: true,
+      state: "working",
+      waiting_context: "",
+      bg_tasks: 0,
+      group: "acme/project",
+      recent_activity: null,
+      restart_cmd: "copilot resume",
+      mcp_servers: [],
+      tool_calls: 6,
+      subagent_runs: 0,
+      intent: "Cached dashboard data",
+      source: "copilot",
+      machine_name: "test-machine",
+    } satisfies Session;
+    const cachedProcesses = {
+      "cached-session": {
+        pid: 101,
+        parent_pid: 1,
+        terminal_pid: 102,
+        terminal_name: "test",
+        cmdline: "copilot",
+        yolo: false,
+        state: "working",
+        waiting_context: "",
+        bg_tasks: 0,
+        bg_task_list: [],
+        mcp_servers: [],
+        window_title: "Copilot",
+      },
+    } satisfies ProcessMap;
+    store["dash-session-cache"] = JSON.stringify({
+      schemaVersion: 1,
+      savedAt: Date.now(),
+      sessions: [cachedSession],
+      processes: cachedProcesses,
+    });
+
+    let resolveSessions: ((response: unknown) => void) | undefined;
+    let resolveProcesses: ((response: unknown) => void) | undefined;
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/api/sessions?")) {
+        return new Promise((resolve) => { resolveSessions = resolve; });
+      }
+      if (url.includes("/api/processes?")) {
+        return new Promise((resolve) => { resolveProcesses = resolve; });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    });
+
+    const { result } = renderHook(() => useSessions(), { wrapper });
+
+    expect(result.current.sessions).toEqual([cachedSession]);
+    expect(result.current.processes).toEqual(cachedProcesses);
+
+    const freshSession = { ...cachedSession, id: "fresh-session", summary: "Fresh" };
+    const freshProcesses = {
+      "fresh-session": { ...cachedProcesses["cached-session"], pid: 202 },
+    } satisfies ProcessMap;
+    await act(async () => {
+      resolveSessions?.({
+        ok: true,
+        json: () => Promise.resolve([freshSession]),
+      });
+      resolveProcesses?.({
+        ok: true,
+        json: () => Promise.resolve(freshProcesses),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.sessions).toEqual([freshSession]);
+    expect(result.current.processes).toEqual(freshProcesses);
+    expect(JSON.parse(store["dash-session-cache"])).toMatchObject({
+      schemaVersion: 1,
+      sessions: [freshSession],
+      processes: freshProcesses,
+    });
   });
 
   it("keeps full session scans paused on non-session workspaces", async () => {

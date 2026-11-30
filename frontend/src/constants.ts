@@ -62,6 +62,13 @@ export const STORAGE_KEY_WIDGETS_COLLAPSED = "dash-widgets-collapsed";
 export const STORAGE_KEY_GROUP_BY = "dash-group-by";
 export const STORAGE_KEY_SORT = "dash-sort";
 export const STORAGE_KEY_STATUS_CHANGED = "dash-status-changed";
+export const STORAGE_KEY_SESSION_CACHE = "dash-session-cache";
+
+/** Browser session snapshot format and resource bounds. */
+export const SESSION_CACHE_SCHEMA_VERSION = 1;
+export const SESSION_CACHE_TTL_MS = 15 * 60 * 1_000;
+export const SESSION_CACHE_MAX_CHARS = 1_000_000;
+export const SESSION_CACHE_MAX_ENTRIES = 1_000;
 
 // ── Theme options ──────────────────────────────────────────────────────────
 

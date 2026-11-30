@@ -5,10 +5,63 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { appReducer, initialState, isDisconnected } from "../state/AppContext";
 import type { AppState } from "../state/AppContext";
+import type { ProcessMap, Session } from "../types";
 import {
   STORAGE_KEY_STARRED,
   STORAGE_KEY_VIEW,
 } from "../constants";
+
+const SESSION_CACHE_KEY = "dash-session-cache";
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: "cached-session",
+    cwd: "/workspace",
+    repository: "acme/project",
+    branch: "main",
+    summary: "Cached session",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:05:00Z",
+    created_ago: "5 minutes ago",
+    time_ago: "just now",
+    turn_count: 4,
+    file_count: 2,
+    checkpoint_count: 1,
+    is_running: true,
+    state: "working",
+    waiting_context: "",
+    bg_tasks: 0,
+    group: "acme/project",
+    recent_activity: null,
+    restart_cmd: "copilot resume",
+    mcp_servers: [],
+    tool_calls: 6,
+    subagent_runs: 0,
+    intent: "Cache dashboard data",
+    source: "copilot",
+    machine_name: "test-machine",
+    ...overrides,
+  };
+}
+
+function makeProcesses(): ProcessMap {
+  return {
+    "cached-session": {
+      pid: 101,
+      parent_pid: 1,
+      terminal_pid: 102,
+      terminal_name: "test",
+      cmdline: "copilot",
+      yolo: false,
+      state: "working",
+      waiting_context: "",
+      bg_tasks: 0,
+      bg_task_list: [],
+      mcp_servers: [],
+      window_title: "Copilot",
+    },
+  };
+}
 
 // Mock localStorage for initialState
 const store: Record<string, string> = {};
@@ -89,6 +142,52 @@ describe("initialState()", () => {
     store["dash-status-changed"] = JSON.stringify({ a: 123, b: "nope", c: 456 });
     const s = initialState();
     expect(s.statusChangedAt).toEqual({ a: 123, c: 456 });
+  });
+
+  it("seeds sessions and processes synchronously from a valid cache", () => {
+    store[SESSION_CACHE_KEY] = JSON.stringify({
+      schemaVersion: 1,
+      savedAt: Date.now(),
+      sessions: [makeSession()],
+      processes: makeProcesses(),
+    });
+
+    const s = initialState();
+
+    expect(s.sessions).toEqual([makeSession()]);
+    expect(s.processes).toEqual(makeProcesses());
+    expect(s.sessionsLoaded).toBe(true);
+  });
+
+  it.each([
+    ["corrupt JSON", "{"],
+    [
+      "an expired snapshot",
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: Date.now() - 16 * 60 * 1_000,
+        sessions: [makeSession()],
+        processes: makeProcesses(),
+      }),
+    ],
+    [
+      "an incompatible schema",
+      JSON.stringify({
+        schemaVersion: 2,
+        savedAt: Date.now(),
+        sessions: [makeSession()],
+        processes: makeProcesses(),
+      }),
+    ],
+    ["an oversized value", "x".repeat(1_000_001)],
+  ])("ignores %s", (_label, raw) => {
+    store[SESSION_CACHE_KEY] = raw;
+
+    const s = initialState();
+
+    expect(s.sessions).toEqual([]);
+    expect(s.processes).toEqual({});
+    expect(s.sessionsLoaded).toBe(false);
   });
 });
 

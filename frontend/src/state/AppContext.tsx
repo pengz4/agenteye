@@ -29,6 +29,7 @@ import {
   STORAGE_KEY_WIDGETS_COLLAPSED,
 } from "../constants";
 import type { Session, ProcessMap } from "../types";
+import { readSessionCache } from "./sessionCache";
 
 // ── State shape ──────────────────────────────────────────────────────────────
 
@@ -116,6 +117,7 @@ export interface AppState {
 }
 
 export function initialState(): AppState {
+  const sessionCache = readSessionCache();
   const hashTab = location.hash.replace("#", "") as Tab;
   const currentTab = VALID_TABS.includes(hashTab) ? hashTab : "active";
   const rawView = localStorage.getItem(STORAGE_KEY_VIEW) as View | null;
@@ -125,9 +127,9 @@ export function initialState(): AppState {
   const rawSort = localStorage.getItem(STORAGE_KEY_SORT) as SortMode | null;
   const sortMode: SortMode = rawSort && VALID_SORTS.includes(rawSort) ? rawSort : "default";
   return {
-    sessions: [],
+    sessions: sessionCache?.sessions ?? [],
     remoteSessions: [],
-    processes: {},
+    processes: sessionCache?.processes ?? {},
     currentTab,
     currentView,
     groupBy,
@@ -143,7 +145,7 @@ export function initialState(): AppState {
       Notification.permission === "granted",
     consecutiveFailures: 0,
     lastFetchedAt: null,
-    sessionsLoaded: false,
+    sessionsLoaded: sessionCache !== null,
     serverPid: null,
     updating: false,
     updateTarget: null,
