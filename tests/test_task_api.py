@@ -67,6 +67,15 @@ def test_task_sync_ignores_internal_copilot_sessions(client, tmp_path):
         },
         {
             **ACTIVE_SESSION,
+            "id": "root-probe",
+            "cwd": "/root",
+            "summary": "Reply exactly READY.",
+            "created_at": "2026-11-20T08:00:00Z",
+            "updated_at": "2026-11-20T08:00:07Z",
+            "turn_count": 1,
+        },
+        {
+            **ACTIVE_SESSION,
             "id": "skill-run",
             "cwd": "/root/.copilot/skills/daily-outlook-todo",
             "summary": (
@@ -119,6 +128,15 @@ def test_task_list_hides_existing_internal_sessions(client, tmp_path):
         session_state="idle",
     )
     store.reconcile_session(
+        session_id="root-probe",
+        source="copilot",
+        title="Reply exactly READY.",
+        turn_index=0,
+        cwd="/root",
+        is_running=False,
+        session_state="idle",
+    )
+    store.reconcile_session(
         session_id="real-session",
         source="copilot",
         title="Fix the temporary checkout",
@@ -134,6 +152,7 @@ def test_task_list_hides_existing_internal_sessions(client, tmp_path):
             return_value={
                 "temp-probe": {"id": "temp-probe"},
                 "skill-run": {"id": "skill-run"},
+                "root-probe": {"id": "root-probe"},
             },
         ),
     ):

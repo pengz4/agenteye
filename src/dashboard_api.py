@@ -747,6 +747,15 @@ def _is_internal_copilot_session(item: dict) -> bool:
     ):
         return True
 
+    if (
+        cwd == str(Path.home())
+        and re.fullmatch(r"Reply exactly READY\.?", title, re.IGNORECASE)
+        and turn_count <= 1
+        and no_repository
+        and _short_lived_internal_session(item)
+    ):
+        return True
+
     skill_root = str(Path.home() / ".copilot" / "skills")
     if (
         cwd.startswith(skill_root + os.sep)
