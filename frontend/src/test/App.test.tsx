@@ -58,12 +58,13 @@ describe("App", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows the Active tab by default", () => {
+  it("shows the Today tab and heading by default", () => {
     render(<App />);
     expect(
       within(screen.getByRole("navigation", { name: "Workspace navigation" }))
-        .getByRole("button", { name: /Active/ }),
+        .getByRole("button", { name: /Today/ }),
     ).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { name: "Today" })).toBeInTheDocument();
   });
 
   it("uses a focused workspace sidebar and page heading", () => {
@@ -73,7 +74,7 @@ describe("App", () => {
     });
     expect(within(navigation).getByRole("button", { name: /Task Review/ })).toBeInTheDocument();
     expect(within(navigation).getByRole("button", { name: /Skill Review/ })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Active sessions" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Today" })).toBeInTheDocument();
   });
 
   it("opens the Skill Review workspace panel", async () => {

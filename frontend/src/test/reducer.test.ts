@@ -82,9 +82,14 @@ beforeEach(() => {
 describe("initialState()", () => {
   it("defaults to tile view and dark mode prefs", () => {
     expect(state.currentView).toBe("tile");
-    expect(state.currentTab).toBe("active");
+    expect(state.currentTab).toBe("today");
     expect(state.sessions).toEqual([]);
     expect(state.consecutiveFailures).toBe(0);
+  });
+
+  it("defaults to Today when the URL hash is empty", () => {
+    window.history.replaceState(null, "", "/");
+    expect(initialState().currentTab).toBe("today");
   });
 
   it("starts on the workspace encoded in the URL hash", () => {

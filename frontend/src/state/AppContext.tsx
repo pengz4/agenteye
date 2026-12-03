@@ -34,6 +34,7 @@ import { readSessionCache } from "./sessionCache";
 // ── State shape ──────────────────────────────────────────────────────────────
 
 export type Tab =
+  | "today"
   | "active"
   | "previous"
   | "tasks"
@@ -50,6 +51,7 @@ const VALID_VIEWS: View[] = ["tile", "list"];
 const VALID_GROUP_BY: GroupBy[] = ["none", "project", "machine"];
 const VALID_SORTS: SortMode[] = ["default", "status_changed"];
 const VALID_TABS: Tab[] = [
+  "today",
   "active",
   "previous",
   "tasks",
@@ -120,8 +122,8 @@ export interface AppState {
 
 export function initialState(): AppState {
   const sessionCache = readSessionCache();
-  const hashTab = location.hash.replace("#", "") as Tab;
-  const currentTab = VALID_TABS.includes(hashTab) ? hashTab : "active";
+  const hashTab = location.hash.replace("#", "").split("?")[0] as Tab;
+  const currentTab = VALID_TABS.includes(hashTab) ? hashTab : "today";
   const rawView = localStorage.getItem(STORAGE_KEY_VIEW) as View | null;
   const currentView: View = rawView && VALID_VIEWS.includes(rawView) ? rawView : "tile";
   const rawGroupBy = localStorage.getItem(STORAGE_KEY_GROUP_BY) as GroupBy | null;

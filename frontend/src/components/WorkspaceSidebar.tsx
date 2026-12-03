@@ -1,16 +1,24 @@
 import { useAppDispatch, useAppState, type Tab } from "../state";
+import type { AttentionOverview } from "../types";
 import RuntimeOverview from "./RuntimeOverview";
 
 interface WorkspaceSidebarProps {
   activeCount: number;
   previousCount: number;
   taskCount: number;
+  attention: AttentionOverview | null;
 }
 
 const NAV_GROUPS: {
   label: string;
   items: { key: Tab; label: string; icon: string; title: string }[];
 }[] = [
+  {
+    label: "Overview",
+    items: [
+      { key: "today", label: "Today", icon: "☀", title: "Next useful action" },
+    ],
+  },
   {
     label: "Sessions",
     items: [
@@ -40,13 +48,21 @@ export default function WorkspaceSidebar({
   activeCount,
   previousCount,
   taskCount,
+  attention,
 }: WorkspaceSidebarProps) {
   const { currentTab } = useAppState();
   const dispatch = useAppDispatch();
   const counts: Partial<Record<Tab, number>> = {
-    active: activeCount,
+    today: attention?.total_actionable,
+    active: attention?.counts?.waiting_agents ?? activeCount,
     previous: previousCount,
-    tasks: taskCount,
+    tasks: attention?.counts
+      ? attention.counts.task_reviews +
+        attention.counts.achievement_pending +
+        attention.counts.coach_pending
+      : taskCount,
+    skills: attention?.counts?.skill_reviews,
+    obsidian: attention?.counts?.obsidian_dirty,
   };
 
   const switchTab = (tab: Tab) => {

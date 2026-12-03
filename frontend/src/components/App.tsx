@@ -8,7 +8,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { AppProvider, useAppState, useAppDispatch } from "../state";
 import type { Tab } from "../state";
-import { useSessionCounts, useSessions, useTasks } from "../hooks";
+import { useAttention, useSessionCounts, useSessions, useTasks } from "../hooks";
 import { fetchServerInfo } from "../api";
 import { filterSessions, splitActivePrevious } from "../utils";
 import Header from "./Header";
@@ -29,11 +29,16 @@ import ObsidianWorkbench from "./ObsidianWorkbench";
 import SkillReviewWorkbench from "./SkillReviewWorkbench";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 import WorkspaceToolbar from "./WorkspaceToolbar";
+import TodayDashboard from "./TodayDashboard";
 
 /** Version injected at build time — falls back to "dev" during development. */
 const INITIAL_VERSION = "dev";
 
 const PAGE_META: Record<Tab, { title: string; description: string }> = {
+  today: {
+    title: "Today",
+    description: "The next useful action across Agents, reviews, skills, and sync.",
+  },
   active: {
     title: "Active sessions",
     description: "Follow live Agent work without losing the larger runtime context.",
@@ -81,6 +86,7 @@ function Dashboard() {
       currentTab === "files",
   });
   const taskState = useTasks();
+  const attention = useAttention();
 
   // Fetch server PID on mount
   useEffect(() => {
@@ -127,6 +133,12 @@ function Dashboard() {
     (id: string, title: string) => setTimelineModal({ id, title }),
     [],
   );
+  const openAttentionTarget = useCallback((target: string) => {
+    const [tab] = target.replace("#", "").split("?");
+    dispatch({ type: "SET_TAB", tab: tab as Tab });
+    history.replaceState(null, "", target);
+    window.dispatchEvent(new Event("agenteye:navigate"));
+  }, [dispatch]);
 
   return (
     <div className="app-shell">
@@ -134,6 +146,7 @@ function Dashboard() {
         activeCount={usesLightSessionCounts ? lightSessionCounts.active : active.length}
         previousCount={usesLightSessionCounts ? lightSessionCounts.previous : previous.length}
         taskCount={taskState.reviewCount}
+        attention={attention.overview}
       />
 
       <div className="workspace-main">
@@ -164,6 +177,20 @@ function Dashboard() {
           <div className={`workspace-session-tools ${isSessionPage ? "" : "global-controls"}`}>
             {isSessionPage && <SearchBar />}
             <WorkspaceToolbar />
+          </div>
+
+          <div
+            className={`tab-panel ${currentTab === "today" ? "active" : ""}`}
+          >
+            {currentTab === "today" && (
+              <TodayDashboard
+                overview={attention.overview}
+                loading={attention.loading}
+                error={attention.error}
+                onOpenTarget={openAttentionTarget}
+                onRetry={() => void attention.refresh()}
+              />
+            )}
           </div>
 
           {/* Active panel */}
