@@ -8,5 +8,10 @@ export type {
   SkillFeedbackOverview,
   SkillFeedbackRecommendation,
   SkillFeedbackIssue,
+  AttentionOverview,
+  AttentionItem,
+  AttentionCounts,
+  AttentionKind,
+  AttentionSeverity,
 } from "./api";
 export type { AgentTask, AgentTaskStatus, TaskSyncResult } from "./api";

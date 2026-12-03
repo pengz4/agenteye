@@ -26,6 +26,7 @@ import type {
   MemoryOverview,
   ObsidianOverview,
   SkillFeedbackOverview,
+  AttentionOverview,
 } from "../types";
 
 /** Read the auth token injected by the server into the HTML page. */
@@ -112,6 +113,10 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 
 export function fetchTasks(): Promise<AgentTask[]> {
   return get<AgentTask[]>("/api/tasks");
+}
+
+export function fetchAttention(): Promise<AttentionOverview> {
+  return get<AttentionOverview>("/api/attention");
 }
 
 export function syncTasks(): Promise<TaskSyncResult> {

@@ -17,6 +17,7 @@ import {
   killSession,
   dismissSession,
   triggerUpdate,
+  fetchAttention,
 } from "../api/client";
 
 // Mock global fetch
@@ -42,6 +43,12 @@ describe("API client", () => {
   const T = "?token=test-token";
 
   describe("GET endpoints", () => {
+    it("fetchAttention calls the aggregate endpoint", async () => {
+      mockFetch.mockReturnValue(jsonResponse({ items: [], counts: {} }));
+      await fetchAttention();
+      expect(mockFetch).toHaveBeenCalledWith(`/api/attention${T}`);
+    });
+
     it("fetchSessions calls /api/sessions", async () => {
       mockFetch.mockReturnValue(jsonResponse([{ id: "abc" }]));
       const result = await fetchSessions();

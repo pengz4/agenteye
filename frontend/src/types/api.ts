@@ -283,6 +283,41 @@ export interface SkillFeedbackOverview {
   recent_issues: SkillFeedbackIssue[];
 }
 
+export type AttentionKind =
+  | "waiting_agent"
+  | "task_review"
+  | "achievement_pending"
+  | "coach_pending"
+  | "skill_review"
+  | "obsidian_drift";
+
+export type AttentionSeverity = "urgent" | "attention" | "info";
+
+export interface AttentionItem {
+  kind: AttentionKind;
+  severity: AttentionSeverity;
+  count: number;
+  label: string;
+  detail: string;
+  target: string;
+}
+
+export interface AttentionCounts {
+  waiting_agents: number;
+  task_reviews: number;
+  achievement_pending: number;
+  coach_pending: number;
+  skill_reviews: number;
+  obsidian_dirty: number;
+}
+
+export interface AttentionOverview {
+  generated_at: string;
+  total_actionable: number;
+  items: AttentionItem[];
+  counts: AttentionCounts;
+}
+
 export type AgentTaskStatus =
   | "active"
   | "awaiting_confirmation"
