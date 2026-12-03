@@ -226,6 +226,8 @@ def _extract_first_prompt_text(msg: dict) -> str:
 
 def get_claude_sessions(
     running: dict[str, ProcessInfo] | None = None,
+    updated_since: datetime | None = None,
+    limit: int | None = None,
 ) -> list[dict]:
     """Read all Claude Code sessions from sessions-index.json files.
 
@@ -271,6 +273,15 @@ def get_claude_sessions(
 
                 created = entry.get("created", "")
                 modified = entry.get("modified", "") or created
+                if updated_since is not None and proc is None:
+                    try:
+                        modified_at = datetime.fromisoformat(str(modified).replace("Z", "+00:00"))
+                    except (TypeError, ValueError):
+                        continue
+                    if modified_at.tzinfo is None:
+                        modified_at = modified_at.replace(tzinfo=UTC)
+                    if modified_at < updated_since:
+                        continue
                 cwd = (
                     entry.get("projectPath", "")
                     or _cwd_from_transcript(os.path.join(project_path, f"{sid}.jsonl"))
@@ -317,13 +328,21 @@ def get_claude_sessions(
                 prefixed_id = SESSION_ID_PREFIX + sid
                 proc = running.get(prefixed_id)
                 jsonl_path = os.path.join(project_path, fname)
+                if updated_since is not None and proc is None:
+                    try:
+                        modified_at = datetime.fromtimestamp(os.path.getmtime(jsonl_path), tz=UTC)
+                    except OSError:
+                        continue
+                    if modified_at < updated_since:
+                        continue
                 session_from_jsonl = _session_from_transcript(sid, jsonl_path, project_cwd, proc)
                 if session_from_jsonl:
                     sessions.append(session_from_jsonl)
         except OSError as e:
             logger.debug("Error scanning %s: %s", project_path, e)
 
-    return sessions
+    sessions.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
+    return sessions[:limit] if limit is not None else sessions
 
 
 def _derive_repository(cwd: str) -> str:

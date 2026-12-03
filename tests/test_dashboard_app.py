@@ -10,6 +10,7 @@ import pytest
 
 from src.dashboard_api import (
     _build_session_list,
+    _sessions_from_events,
     build_restart_command,
     get_recent_activity,
     time_ago,
@@ -269,6 +270,30 @@ class TestIndexRoute:
 
 
 class TestApiSessions:
+    def test_dashboard_events_fallback_skips_old_transcript_reads(self, tmp_path):
+        state_dir = tmp_path / "session-state"
+        session_dir = state_dir / "old-session"
+        session_dir.mkdir(parents=True)
+        events_file = session_dir / "events.jsonl"
+        events_file.write_text('{"timestamp":"2026-01-01T00:00:00Z"}\n', encoding="utf-8")
+        old_mtime = (datetime.now(UTC) - timedelta(days=30)).timestamp()
+        os.utime(events_file, (old_mtime, old_mtime))
+
+        with (
+            patch("src.dashboard_api.SESSION_STATE_DIR", str(state_dir)),
+            patch("builtins.open") as read_file,
+            patch("src.dashboard_api.get_session_event_data") as enrich,
+        ):
+            result = _sessions_from_events(
+                running={},
+                scope="dashboard",
+                cutoff=datetime.now(UTC) - timedelta(days=5),
+            )
+
+        assert result == []
+        read_file.assert_not_called()
+        enrich.assert_not_called()
+
     def test_dashboard_scope_keeps_recent_and_running_but_excludes_old_sessions(
         self, client, mock_db
     ):

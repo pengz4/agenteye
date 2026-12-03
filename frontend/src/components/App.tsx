@@ -90,6 +90,9 @@ function Dashboard() {
   });
   const attention = useAttention();
   const [taskQueue, setTaskQueue] = useState(parseTaskQueue);
+  const [activeState, setActiveState] = useState<string | null>(() =>
+    new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("state"),
+  );
 
   // Fetch server PID on mount
   useEffect(() => {
@@ -101,6 +104,9 @@ function Dashboard() {
   // Derived data: filter → split active/previous
   const filtered = filterSessions(sessions, searchFilter);
   const { active, previous } = splitActivePrevious(filtered, processes);
+  const visibleActive = activeState
+    ? active.filter((session) => processes[session.id]?.state === activeState)
+    : active;
   const usesLightSessionCounts =
     currentTab !== "active" &&
     currentTab !== "previous" &&
@@ -146,6 +152,9 @@ function Dashboard() {
       const [tab] = window.location.hash.replace("#", "").split("?");
       dispatch({ type: "SET_TAB", tab: tab as Tab });
       setTaskQueue(parseTaskQueue());
+      setActiveState(
+        new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("state"),
+      );
     };
     window.addEventListener("agenteye:navigate", navigate);
     return () => window.removeEventListener("agenteye:navigate", navigate);
@@ -209,10 +218,10 @@ function Dashboard() {
             className={`tab-panel ${currentTab === "active" ? "active" : ""}`}
           >
           {currentView === "tile" ? (
-            <SessionGrid sessions={active} processes={processes} isActive />
+            <SessionGrid sessions={visibleActive} processes={processes} isActive />
           ) : (
             <SessionList
-              sessions={active}
+              sessions={visibleActive}
               processes={processes}
               isActive
               panelId="panel-active"

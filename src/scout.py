@@ -442,32 +442,76 @@ def _enrich_session(session: dict, proc: ProcessInfo | None, evt: EventData) -> 
     return session
 
 
-def get_scout_sessions(running: dict[str, ProcessInfo] | None = None) -> list[dict]:
+def get_scout_sessions(
+    running: dict[str, ProcessInfo] | None = None,
+    updated_since: datetime | None = None,
+    limit: int | None = None,
+) -> list[dict]:
     if running is None:
         running = get_running_scout_sessions()
     if not os.path.exists(SCOUT_SESSION_STORE_DB):
-        return _sessions_from_events(running)
+        return _sessions_from_events(
+            running,
+            updated_since=updated_since,
+            limit=limit,
+        )
 
     sessions: list[dict] = []
     try:
         db = _get_db()
         try:
-            rows = db.execute(_SESSIONS_QUERY).fetchall()
+            if updated_since is None:
+                rows = db.execute(_SESSIONS_QUERY).fetchall()
+            else:
+                running_raw_ids = sorted({_raw_session_id(session_id) for session_id in running})
+                placeholders = ",".join("?" for _ in running_raw_ids)
+                running_clause = f" OR s.id IN ({placeholders})" if running_raw_ids else ""
+                query = _SESSIONS_QUERY.replace(
+                    "    ORDER BY s.updated_at DESC",
+                    f"    WHERE s.updated_at >= ?{running_clause}"
+                    "\n    ORDER BY s.updated_at DESC"
+                    + ("\n    LIMIT ?" if limit is not None else ""),
+                )
+                params: list[object] = [updated_since.isoformat(), *running_raw_ids]
+                if limit is not None:
+                    params.append(limit)
+                rows = db.execute(query, params).fetchall()
         finally:
             db.close()
         for row in rows:
             session = dict(row)
             prefixed_id = SESSION_ID_PREFIX + str(session["id"])
             proc = running.get(prefixed_id)
+            if updated_since is not None and proc is None:
+                try:
+                    updated_at = datetime.fromisoformat(
+                        str(session.get("updated_at") or "").replace("Z", "+00:00")
+                    )
+                except (TypeError, ValueError):
+                    continue
+                if updated_at.tzinfo is None:
+                    updated_at = updated_at.replace(tzinfo=UTC)
+                if updated_at < updated_since:
+                    continue
             evt = get_scout_session_event_data(prefixed_id, is_running=proc is not None)
             sessions.append(_enrich_session(session, proc, evt))
+            if limit is not None and len(sessions) >= limit:
+                break
     except Exception as e:
         logger.debug("Error reading Scout session-store: %s", e)
-        return _sessions_from_events(running)
+        return _sessions_from_events(
+            running,
+            updated_since=updated_since,
+            limit=limit,
+        )
     return sessions
 
 
-def _sessions_from_events(running: dict[str, ProcessInfo]) -> list[dict]:
+def _sessions_from_events(
+    running: dict[str, ProcessInfo],
+    updated_since: datetime | None = None,
+    limit: int | None = None,
+) -> list[dict]:
     if not os.path.isdir(SCOUT_SESSION_STATE_DIR):
         return []
     sessions: list[dict] = []
@@ -479,6 +523,15 @@ def _sessions_from_events(running: dict[str, ProcessInfo]) -> list[dict]:
         path = _events_file(sid)
         if not os.path.exists(path):
             continue
+        prefixed_id = SESSION_ID_PREFIX + sid
+        proc = running.get(prefixed_id)
+        if updated_since is not None and proc is None:
+            try:
+                modified_at = datetime.fromtimestamp(os.path.getmtime(path), tz=UTC)
+            except OSError:
+                continue
+            if modified_at < updated_since:
+                continue
         created_at = ""
         updated_at = ""
         summary = ""
@@ -506,8 +559,6 @@ def _sessions_from_events(running: dict[str, ProcessInfo]) -> list[dict]:
             continue
         if not created_at:
             continue
-        prefixed_id = SESSION_ID_PREFIX + sid
-        proc = running.get(prefixed_id)
         evt = get_scout_session_event_data(prefixed_id, is_running=proc is not None)
         session = {
             "id": sid,
@@ -525,6 +576,8 @@ def _sessions_from_events(running: dict[str, ProcessInfo]) -> list[dict]:
             "last_cp_overview": None,
         }
         sessions.append(_enrich_session(session, proc, evt))
+        if limit is not None and len(sessions) >= limit:
+            break
     return sessions
 
 

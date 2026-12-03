@@ -1,8 +1,133 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import App from "../components/App";
 
 describe("App", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("filters Active to waiting sessions from a Today deep link", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      const target = String(url);
+      let payload: unknown = {};
+      if (target.includes("/api/attention")) {
+        payload = {
+          generated_at: "2026-12-03T00:00:00Z",
+          total_actionable: 1,
+          items: [{
+            kind: "waiting_agent",
+            severity: "urgent",
+            count: 1,
+            label: "Agents waiting for input",
+            detail: "Return before starting more work.",
+            target: "#active?state=waiting",
+          }],
+          counts: {
+            waiting_agents: 1,
+            task_reviews: 0,
+            achievement_pending: 0,
+            coach_pending: 0,
+            skill_reviews: 0,
+            obsidian_dirty: 0,
+          },
+        };
+      } else if (target.includes("/api/sessions")) {
+        payload = [
+          {
+            id: "waiting",
+            cwd: "/waiting",
+            repository: "acme/waiting",
+            branch: "main",
+            summary: "Waiting session",
+            created_at: "2026-12-03T00:00:00Z",
+            updated_at: "2026-12-03T00:01:00Z",
+            created_ago: "1 minute ago",
+            time_ago: "now",
+            turn_count: 1,
+            file_count: 0,
+            checkpoint_count: 0,
+            is_running: true,
+            state: "waiting",
+            waiting_context: "",
+            bg_tasks: 0,
+            group: "waiting",
+            recent_activity: null,
+            restart_cmd: "",
+            mcp_servers: [],
+            tool_calls: 0,
+            subagent_runs: 0,
+            intent: "",
+            source: "copilot",
+            machine_name: "",
+          },
+          {
+            id: "working",
+            cwd: "/working",
+            repository: "acme/working",
+            branch: "main",
+            summary: "Working session",
+            created_at: "2026-12-03T00:00:00Z",
+            updated_at: "2026-12-03T00:01:00Z",
+            created_ago: "1 minute ago",
+            time_ago: "now",
+            turn_count: 1,
+            file_count: 0,
+            checkpoint_count: 0,
+            is_running: true,
+            state: "working",
+            waiting_context: "",
+            bg_tasks: 0,
+            group: "working",
+            recent_activity: null,
+            restart_cmd: "",
+            mcp_servers: [],
+            tool_calls: 0,
+            subagent_runs: 0,
+            intent: "",
+            source: "copilot",
+            machine_name: "",
+          },
+        ];
+      } else if (target.includes("/api/processes")) {
+        payload = {
+          waiting: { pid: 1, state: "waiting" },
+          working: { pid: 2, state: "working" },
+        };
+      } else if (target.includes("/api/remote-sessions")) {
+        payload = [];
+      } else if (target.includes("/api/session-counts")) {
+        payload = { active: 2, previous: 0 };
+      } else if (target.includes("/api/server-info")) {
+        payload = { pid: 1, port: "5112" };
+      } else if (target.includes("/api/version")) {
+        payload = {
+          current: "1.0.0",
+          personal: "1.0.0",
+          latest: null,
+          update_available: false,
+        };
+      } else if (target.includes("/api/control-plane")) {
+        payload = { runtimes: [] };
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: () => Promise.resolve(payload),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Open queue/ }));
+    const activePanel = document.querySelector(".tab-panel.active") as HTMLElement;
+    expect(await within(activePanel).findAllByText("Waiting session")).not.toHaveLength(0);
+    expect(within(activePanel).queryByText("Working session")).not.toBeInTheDocument();
+    expect(window.location.hash).toBe("#active?state=waiting");
+    vi.unstubAllGlobals();
+  });
+
   it("renders the dashboard header", () => {
     render(<App />);
     expect(screen.getByText("Agent Eye")).toBeInTheDocument();

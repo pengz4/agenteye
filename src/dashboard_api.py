@@ -319,13 +319,21 @@ def _build_session_list(
         )
 
     try:
-        claude_sessions = get_claude_sessions(running=claude_running)
+        claude_sessions = get_claude_sessions(
+            running=claude_running,
+            updated_since=cutoff if scope == "dashboard" else None,
+            limit=DASHBOARD_SESSION_LIMIT if scope == "dashboard" else None,
+        )
         result.extend(claude_sessions)
     except Exception:
         logger.exception("Error loading Claude Code sessions")
 
     try:
-        scout_sessions = get_scout_sessions(running=scout_running)
+        scout_sessions = get_scout_sessions(
+            running=scout_running,
+            updated_since=cutoff if scope == "dashboard" else None,
+            limit=DASHBOARD_SESSION_LIMIT if scope == "dashboard" else None,
+        )
         result.extend(scout_sessions)
     except Exception:
         logger.exception("Error loading Scout sessions")
@@ -742,6 +750,13 @@ def _sessions_from_events(
             continue
 
         sid = entry
+        if scope == "dashboard" and cutoff is not None and sid not in running:
+            try:
+                modified_at = datetime.fromtimestamp(os.path.getmtime(events_file), tz=UTC)
+            except OSError:
+                continue
+            if modified_at < cutoff:
+                continue
         created_at = ""
         updated_at = ""
         cwd = ""
@@ -793,18 +808,6 @@ def _sessions_from_events(
             continue
 
         if not created_at:
-            continue
-
-        candidate = {"id": sid, "updated_at": updated_at or created_at}
-        if (
-            scope == "dashboard"
-            and cutoff is not None
-            and not _dashboard_session_visible(
-                candidate,
-                running_ids=set(running),
-                cutoff=cutoff,
-            )
-        ):
             continue
 
         proc = running.get(sid)
