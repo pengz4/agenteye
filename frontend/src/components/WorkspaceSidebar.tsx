@@ -68,6 +68,7 @@ export default function WorkspaceSidebar({
   const switchTab = (tab: Tab) => {
     dispatch({ type: "SET_TAB", tab });
     history.replaceState(null, "", `#${tab}`);
+    window.dispatchEvent(new Event("agenteye:navigate"));
   };
 
   return (

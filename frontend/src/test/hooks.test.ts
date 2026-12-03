@@ -166,6 +166,76 @@ describe("useAttention", () => {
   });
 });
 
+describe("useTasks polling", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("makes no fetch and starts no interval when disabled", async () => {
+    renderHook(() => useTasks({ enabled: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("fetches immediately and polls when enabled", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([]),
+    });
+    renderHook(() => useTasks());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(String(mockFetch.mock.calls[0][0])).toContain("/api/tasks?");
+    const initialCalls = mockFetch.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(initialCalls);
+  });
+
+  it("pauses while hidden and catches up when visible", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([]),
+    });
+    const visibility = vi.mocked(
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible"),
+    );
+    renderHook(() => useTasks());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    visibility.mockReturnValue("hidden");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    const hiddenCalls = mockFetch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(mockFetch.mock.calls.length).toBe(hiddenCalls);
+
+    visibility.mockReturnValue("visible");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(hiddenCalls);
+  });
+});
+
 describe("useTheme", () => {
   it("defaults to dark mode and default palette", () => {
     const { result } = renderHook(() => useTheme());

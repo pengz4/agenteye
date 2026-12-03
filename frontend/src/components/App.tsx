@@ -23,7 +23,7 @@ import DisconnectOverlay from "./DisconnectOverlay";
 import Tooltip from "./Tooltip";
 import AutostartPopover from "./AutostartPopover";
 import { ToastContainer } from "./Toast";
-import TaskList from "./TaskList";
+import TaskList, { parseTaskQueue } from "./TaskList";
 import MemoryWorkbench from "./MemoryWorkbench";
 import ObsidianWorkbench from "./ObsidianWorkbench";
 import SkillReviewWorkbench from "./SkillReviewWorkbench";
@@ -85,8 +85,11 @@ function Dashboard() {
       currentTab === "timeline" ||
       currentTab === "files",
   });
-  const taskState = useTasks();
+  const taskState = useTasks({
+    enabled: currentTab === "tasks" || currentTab === "obsidian",
+  });
   const attention = useAttention();
+  const [taskQueue, setTaskQueue] = useState(parseTaskQueue);
 
   // Fetch server PID on mount
   useEffect(() => {
@@ -134,10 +137,18 @@ function Dashboard() {
     [],
   );
   const openAttentionTarget = useCallback((target: string) => {
-    const [tab] = target.replace("#", "").split("?");
-    dispatch({ type: "SET_TAB", tab: tab as Tab });
     history.replaceState(null, "", target);
     window.dispatchEvent(new Event("agenteye:navigate"));
+  }, []);
+
+  useEffect(() => {
+    const navigate = () => {
+      const [tab] = window.location.hash.replace("#", "").split("?");
+      dispatch({ type: "SET_TAB", tab: tab as Tab });
+      setTaskQueue(parseTaskQueue());
+    };
+    window.addEventListener("agenteye:navigate", navigate);
+    return () => window.removeEventListener("agenteye:navigate", navigate);
   }, [dispatch]);
 
   return (
@@ -253,6 +264,7 @@ function Dashboard() {
           )}
           <TaskList
             tasks={taskState.tasks}
+            presetQueue={taskQueue}
             pendingActions={taskState.pendingActions}
             onConfirm={taskState.confirm}
             onReopen={taskState.reopen}
