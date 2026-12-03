@@ -15,7 +15,9 @@ import { showToast } from "../components/Toast";
 
 const TASK_POLL_MS = 5000;
 
-export function useTasks() {
+export function useTasks(
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,10 +37,41 @@ export function useTasks() {
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
+
+    let timer: ReturnType<typeof window.setInterval> | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      if (timer === null) {
+        timer = window.setInterval(() => void refresh(), TASK_POLL_MS);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+        start();
+      } else {
+        stop();
+      }
+    };
+
+    setLoading(true);
     void refresh();
-    const timer = window.setInterval(() => void refresh(), TASK_POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    if (document.visibilityState === "visible") start();
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      stop();
+    };
+  }, [enabled, refresh]);
 
   const runAction = useCallback(async (
     id: string,

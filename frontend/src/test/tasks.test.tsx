@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import TaskList from "../components/TaskList";
+import TaskList, { parseTaskQueue } from "../components/TaskList";
 import type { AgentTask } from "../types";
 
 
@@ -29,6 +29,64 @@ const task = (overrides: Partial<AgentTask> = {}): AgentTask => ({
 
 
 describe("TaskList", () => {
+  it("opens each Today queue without hiding completed achievement or coach work", () => {
+    const tasks = [
+      task({ id: "pending", title: "Pending task", status: "awaiting_confirmation" }),
+      task({ id: "blocked", title: "Blocked task", status: "blocked" }),
+      task({
+        id: "achievement",
+        title: "Queued achievement",
+        status: "completed",
+        achievement_status: "pending_intake",
+      }),
+      task({
+        id: "coach",
+        title: "Coach confirmation",
+        status: "completed",
+        achievement_status: "linked",
+        coach_status: "needs_confirmation",
+      }),
+      task({
+        id: "unrelated",
+        title: "Unrelated pending task",
+        status: "active",
+        achievement_status: "not_candidate",
+      }),
+    ];
+    const props = {
+      tasks,
+      onConfirm: vi.fn(),
+      onReopen: vi.fn(),
+      onSplit: vi.fn(),
+      onMerge: vi.fn(),
+    };
+    const { rerender } = render(<TaskList {...props} presetQueue="achievement" />);
+    expect(screen.getByRole("heading", { name: "Queued achievement" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Unrelated pending task" }))
+      .not.toBeInTheDocument();
+
+    rerender(<TaskList {...props} presetQueue="pending" />);
+    expect(screen.getByRole("heading", { name: "Pending task" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Blocked task" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Queued achievement" }))
+      .not.toBeInTheDocument();
+
+    rerender(<TaskList {...props} presetQueue="coach" />);
+    expect(screen.getByRole("heading", { name: "Coach confirmation" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Queued achievement" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("parses deep-link queues and defaults a bare task URL to pending", () => {
+    expect(parseTaskQueue("#tasks?queue=achievement")).toBe("achievement");
+    expect(parseTaskQueue("#tasks?queue=coach")).toBe("coach");
+    expect(parseTaskQueue("#tasks?queue=pending")).toBe("pending");
+    expect(parseTaskQueue("#tasks")).toBe("pending");
+    expect(parseTaskQueue("#tasks?queue=unknown")).toBe("pending");
+  });
+
   it("shows awaiting confirmation tasks and completes one", () => {
     const confirm = vi.fn();
     render(

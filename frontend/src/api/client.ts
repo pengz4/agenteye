@@ -26,6 +26,7 @@ import type {
   MemoryOverview,
   ObsidianOverview,
   SkillFeedbackOverview,
+  AttentionOverview,
 } from "../types";
 
 /** Read the auth token injected by the server into the HTML page. */
@@ -114,6 +115,10 @@ export function fetchTasks(): Promise<AgentTask[]> {
   return get<AgentTask[]>("/api/tasks");
 }
 
+export function fetchAttention(): Promise<AttentionOverview> {
+  return get<AttentionOverview>("/api/attention");
+}
+
 export function syncTasks(): Promise<TaskSyncResult> {
   return post<TaskSyncResult>("/api/tasks/sync");
 }
@@ -196,8 +201,11 @@ export function requestCoachPractice(id: string): Promise<AgentTask> {
 // ── Session data ─────────────────────────────────────────────────────────────
 
 /** Fetch all sessions with enriched metadata (groups, restart cmds, etc.). */
-export function fetchSessions(): Promise<Session[]> {
-  return get<Session[]>("/api/sessions");
+export function fetchSessions(
+  options: { scope?: "all" | "dashboard" } = {},
+): Promise<Session[]> {
+  const query = options.scope ? `?scope=${options.scope}` : "";
+  return get<Session[]>(`/api/sessions${query}`);
 }
 
 export function fetchSessionCounts(activeIds: string[]): Promise<SessionCounts> {

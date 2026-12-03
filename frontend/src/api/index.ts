@@ -19,6 +19,7 @@ export {
   enableAutostart,
   disableAutostart,
   fetchTasks,
+  fetchAttention,
   syncTasks,
   confirmTask,
   reopenTask,

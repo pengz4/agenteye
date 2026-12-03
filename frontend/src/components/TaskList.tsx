@@ -4,6 +4,7 @@ import SessionConversationOverlay from "./SessionConversationOverlay";
 
 interface TaskListProps {
   tasks: AgentTask[];
+  presetQueue?: TaskQueue;
   pendingActions?: Record<string, string>;
   onConfirm: (id: string) => void;
   onReopen: (id: string) => void;
@@ -12,6 +13,15 @@ interface TaskListProps {
   onRequestAchievement?: (id: string) => void;
   onSkipAchievement?: (id: string) => void;
   onRequestCoach?: (id: string) => void;
+}
+
+export type TaskQueue = "pending" | "achievement" | "coach" | "all";
+
+export function parseTaskQueue(hash = window.location.hash): TaskQueue {
+  const value = new URLSearchParams(hash.split("?")[1] ?? "").get("queue");
+  return value === "achievement" || value === "coach" || value === "all"
+    ? value
+    : "pending";
 }
 
 const TASK_STATUS: Record<
@@ -257,11 +267,21 @@ export default function TaskList(props: TaskListProps) {
   const visible = useMemo(
     () =>
       props.tasks
-        .filter((task) =>
-          task.status === "awaiting_confirmation" ||
-          task.status === "blocked" ||
-          task.status === "completed",
-        )
+        .filter((task) => {
+          if (props.presetQueue === "pending") {
+            return task.status === "awaiting_confirmation" || task.status === "blocked";
+          }
+          if (props.presetQueue === "achievement") {
+            return task.achievement_status === "candidate" ||
+              task.achievement_status === "pending_intake";
+          }
+          if (props.presetQueue === "coach") {
+            return task.coach_status === "needs_confirmation";
+          }
+          return task.status === "awaiting_confirmation" ||
+            task.status === "blocked" ||
+            task.status === "completed";
+        })
         .filter((task) => status === "all" || (status === "pending" ? task.status !== "completed" : task.status === status))
         .filter((task) => source === "all" || task.source === source)
         .filter((task) => {
@@ -285,7 +305,7 @@ export default function TaskList(props: TaskListProps) {
             ? a.updated_at.localeCompare(b.updated_at)
             : b.updated_at.localeCompare(a.updated_at);
         }),
-    [props.tasks, query, source, status],
+    [props.presetQueue, props.tasks, query, source, status],
   );
 
   const groups = useMemo(() => {

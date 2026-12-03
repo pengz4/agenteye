@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 from src.models import ProcessInfo
 from src.scout import (
@@ -126,6 +127,50 @@ def test_get_scout_sessions_reads_embedded_copilot_store(monkeypatch, tmp_path):
     assert session["is_running"] is True
     assert session["branch"] == "feature/scout"
     assert session["restart_cmd"] == 'cd "C:\\Users\\test\\ScoutRepo" && scout --resume scout-1111'
+
+
+def test_dashboard_cutoff_skips_old_scout_event_enrichment(monkeypatch, tmp_path):
+    db_path = str(tmp_path / "session-store.db")
+    _create_scout_db(db_path)
+    monkeypatch.setattr("src.scout.SCOUT_SESSION_STORE_DB", db_path)
+
+    with patch("src.scout.get_scout_session_event_data") as read_events:
+        sessions = get_scout_sessions(
+            running={},
+            updated_since=datetime(2026, 8, 1, tzinfo=UTC),
+            limit=10,
+        )
+
+    assert sessions == []
+    read_events.assert_not_called()
+
+
+def test_dashboard_limit_prioritizes_running_scout_session(monkeypatch, tmp_path):
+    db_path = str(tmp_path / "session-store.db")
+    _create_scout_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
+            (
+                "scout-newer",
+                "/newer",
+                "owner/newer",
+                "main",
+                "Newer non-running",
+                "2026-09-01T00:00:00Z",
+                "2026-09-01T00:00:00Z",
+            ),
+        )
+    monkeypatch.setattr("src.scout.SCOUT_SESSION_STORE_DB", db_path)
+    running_id = f"{SESSION_ID_PREFIX}scout-1111"
+
+    sessions = get_scout_sessions(
+        running={running_id: ProcessInfo(pid=0, state="waiting")},
+        updated_since=datetime(2026, 7, 1, tzinfo=UTC),
+        limit=1,
+    )
+
+    assert [session["id"] for session in sessions] == [running_id]
 
 
 def test_running_scout_sessions_use_recent_event_mtime(monkeypatch, tmp_path):
