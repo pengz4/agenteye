@@ -125,6 +125,22 @@ describe("TodayDashboard", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps the last useful counts visible during a failed refresh", () => {
+    render(
+      <TodayDashboard
+        overview={overview}
+        loading={false}
+        error="503 Service Unavailable"
+        onOpenTarget={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("503 Service Unavailable");
+    expect(screen.getByText("Tasks need review")).toBeInTheDocument();
+    expect(screen.getByText("7")).toBeInTheDocument();
+  });
+
   it("does not render private source payload fields", () => {
     const privateOverview = {
       ...overview,

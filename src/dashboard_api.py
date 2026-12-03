@@ -1177,6 +1177,11 @@ def api_attention():
         for task in tasks
         if task.get("achievement_status") == "pending_intake" and task.get("achievement_source_key")
     }
+    try:
+        queued_intake = _get_achievement_bridge().queued_intake_count(pending_keys)
+    except OSError as exc:
+        logger.warning("Could not read achievement intake outbox: %s", exc)
+        queued_intake = 0
     return build_attention_overview(
         tasks=tasks,
         processes=_current_processes(),
@@ -1184,7 +1189,7 @@ def api_attention():
         obsidian=get_obsidian_attention(
             _read_dashboard_config(),
             tasks=tasks,
-            queued_intake=_get_achievement_bridge().queued_intake_count(pending_keys),
+            queued_intake=queued_intake,
         ),
     )
 
@@ -1730,7 +1735,12 @@ def api_files():
 
 
 def _current_processes() -> dict[str, dict[str, Any]]:
-    result = {sid: asdict(info) for sid, info in get_running_sessions().items()}
+    try:
+        copilot = get_running_sessions()
+    except OSError as exc:
+        logger.debug("Error loading Copilot processes: %s", exc)
+        copilot = {}
+    result = {sid: asdict(info) for sid, info in copilot.items()}
     for loader in (get_running_claude_sessions, get_running_scout_sessions):
         try:
             result.update({sid: asdict(info) for sid, info in loader().items()})

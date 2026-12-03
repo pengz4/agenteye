@@ -204,3 +204,92 @@ def test_attention_endpoint_aggregates_existing_sources_without_task_payloads(cl
     assert task["title"] not in response.text
     assert task["summary"] not in response.text
     assert task["cwd"] not in response.text
+
+
+def test_attention_endpoint_returns_valid_empty_aggregate_with_missing_feedback(client, tmp_path):
+    store = MagicMock()
+    store.list.return_value = []
+    bridge = MagicMock()
+    bridge.queued_intake_count.return_value = 0
+
+    with (
+        patch("src.dashboard_api._get_task_store", return_value=store),
+        patch("src.dashboard_api._reviewable_tasks", return_value=[]),
+        patch("src.dashboard_api._current_processes", return_value={}),
+        patch(
+            "src.skill_feedback_workbench.SKILL_FEEDBACK_ROOT",
+            str(tmp_path / "missing-feedback"),
+        ),
+        patch(
+            "src.dashboard_api.get_obsidian_attention",
+            return_value={"git": {"dirty_count": 0}},
+        ),
+        patch("src.dashboard_api._get_achievement_bridge", return_value=bridge),
+    ):
+        response = client.get("/api/attention")
+
+    assert response.status_code == 200
+    assert response.json()["total_actionable"] == 0
+    assert response.json()["items"] == []
+    assert response.json()["counts"]["skill_reviews"] == 0
+
+
+def test_attention_endpoint_survives_copilot_process_source_failure(client):
+    store = MagicMock()
+    store.list.return_value = []
+    bridge = MagicMock()
+    bridge.queued_intake_count.return_value = 0
+
+    with (
+        patch("src.dashboard_api._get_task_store", return_value=store),
+        patch("src.dashboard_api._reviewable_tasks", return_value=[]),
+        patch("src.dashboard_api.get_running_sessions", side_effect=OSError("process scan failed")),
+        patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
+        patch("src.dashboard_api.get_running_scout_sessions", return_value={}),
+        patch(
+            "src.dashboard_api.get_skill_feedback_overview",
+            return_value={"pending_count": 0},
+        ),
+        patch(
+            "src.dashboard_api.get_obsidian_attention",
+            return_value={"git": {"dirty_count": 0}},
+        ),
+        patch("src.dashboard_api._get_achievement_bridge", return_value=bridge),
+    ):
+        response = client.get("/api/attention")
+
+    assert response.status_code == 200
+    assert response.json()["counts"]["waiting_agents"] == 0
+
+
+def test_attention_endpoint_survives_unreadable_achievement_outbox(client):
+    store = MagicMock()
+    store.list.return_value = [_task(achievement_status="pending_intake")]
+    bridge = MagicMock()
+    bridge.queued_intake_count.side_effect = OSError("unreadable outbox")
+
+    with (
+        patch("src.dashboard_api._get_task_store", return_value=store),
+        patch("src.dashboard_api._reviewable_tasks", return_value=store.list.return_value),
+        patch("src.dashboard_api._current_processes", return_value={}),
+        patch(
+            "src.dashboard_api.get_skill_feedback_overview",
+            return_value={"pending_count": 0},
+        ),
+        patch(
+            "src.dashboard_api.get_obsidian_attention",
+            return_value={"git": {"dirty_count": 0}},
+        ),
+        patch("src.dashboard_api._get_achievement_bridge", return_value=bridge),
+    ):
+        response = client.get("/api/attention")
+
+    assert response.status_code == 200
+    assert response.json()["counts"]["achievement_pending"] == 1
+
+
+def test_refreshing_obsidian_summary_keeps_last_cached_dirty_count():
+    result = _overview(obsidian={"git": {"status": "refreshing", "dirty_count": 4}})
+
+    assert result["counts"]["obsidian_dirty"] == 4
+    assert result["items"][0]["kind"] == "obsidian_drift"
