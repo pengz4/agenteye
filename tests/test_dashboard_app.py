@@ -3,19 +3,19 @@
 import json
 import os
 import signal
-import sqlite3
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.dashboard_api import (
+    _build_session_list,
     build_restart_command,
     get_recent_activity,
     time_ago,
 )
 from src.grouping import get_group_name
 from src.models import EventData, ProcessInfo
-
 
 # ---------------------------------------------------------------------------
 # time_ago
@@ -232,7 +232,15 @@ def populated_db(mock_db):
     conn, db_path = mock_db
     conn.execute(
         "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
-        ("sess-1", "/project", "owner/repo", "main", "Test session", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"),
+        (
+            "sess-1",
+            "/project",
+            "owner/repo",
+            "main",
+            "Test session",
+            "2026-01-01T00:00:00Z",
+            "2026-01-02T00:00:00Z",
+        ),
     )
     conn.execute(
         "INSERT INTO turns VALUES (?,?,?,?)",
@@ -261,6 +269,101 @@ class TestIndexRoute:
 
 
 class TestApiSessions:
+    def test_dashboard_scope_keeps_recent_and_running_but_excludes_old_sessions(
+        self, client, mock_db
+    ):
+        conn, db_path = mock_db
+        recent = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        for session_id, updated_at in (
+            ("recent", recent),
+            ("running-old", old),
+            ("excluded-old", old),
+        ):
+            conn.execute(
+                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
+                (
+                    session_id,
+                    "/project",
+                    "owner/repo",
+                    "main",
+                    f"Summary {session_id}",
+                    updated_at,
+                    updated_at,
+                ),
+            )
+        conn.commit()
+        event_data = MagicMock(return_value=EventData())
+
+        with (
+            patch("src.dashboard_api.DB_PATH", db_path),
+            patch(
+                "src.dashboard_api.get_running_sessions",
+                return_value={"running-old": ProcessInfo(pid=1, state="waiting")},
+            ),
+            patch("src.dashboard_api.get_session_event_data", event_data),
+            patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
+            patch("src.dashboard_api.get_claude_sessions", return_value=[]),
+            patch("src.dashboard_api.get_running_scout_sessions", return_value={}),
+            patch("src.dashboard_api.get_scout_sessions", return_value=[]),
+        ):
+            response = client.get("/api/sessions", params={"scope": "dashboard"})
+
+        assert response.status_code == 200
+        assert {item["id"] for item in response.json()} == {"recent", "running-old"}
+        enriched_ids = {call.args[0] for call in event_data.call_args_list}
+        assert enriched_ids == {"recent", "running-old"}
+
+    def test_session_scope_all_preserves_old_response_and_validates_scope(
+        self, client, populated_db
+    ):
+        _conn, db_path = populated_db
+        common = (
+            patch("src.dashboard_api.DB_PATH", db_path),
+            patch("src.dashboard_api.get_running_sessions", return_value={}),
+            patch("src.dashboard_api.get_session_event_data", return_value=EventData()),
+            patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
+            patch("src.dashboard_api.get_claude_sessions", return_value=[]),
+            patch("src.dashboard_api.get_running_scout_sessions", return_value={}),
+            patch("src.dashboard_api.get_scout_sessions", return_value=[]),
+        )
+        with common[0], common[1], common[2], common[3], common[4], common[5], common[6]:
+            assert client.get("/api/sessions", params={"scope": "all"}).json()[0]["id"] == "sess-1"
+
+        assert client.get("/api/sessions", params={"scope": "invalid"}).status_code == 422
+
+    def test_dashboard_scope_applies_a_deterministic_limit(self, mock_db):
+        conn, db_path = mock_db
+        recent = datetime.now(UTC).isoformat()
+        for index in range(3):
+            conn.execute(
+                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
+                (
+                    f"session-{index}",
+                    "/project",
+                    "owner/repo",
+                    "main",
+                    f"Summary {index}",
+                    recent,
+                    recent,
+                ),
+            )
+        conn.commit()
+
+        with (
+            patch("src.dashboard_api.DB_PATH", db_path),
+            patch("src.dashboard_api.DASHBOARD_SESSION_LIMIT", 2),
+            patch("src.dashboard_api.get_running_sessions", return_value={}),
+            patch("src.dashboard_api.get_session_event_data", return_value=EventData()),
+            patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
+            patch("src.dashboard_api.get_claude_sessions", return_value=[]),
+            patch("src.dashboard_api.get_running_scout_sessions", return_value={}),
+            patch("src.dashboard_api.get_scout_sessions", return_value=[]),
+        ):
+            result = _build_session_list(scope="dashboard")
+
+        assert len(result) <= 2
+
     def test_returns_session_list(self, client, populated_db):
         _conn, db_path = populated_db
         with (
@@ -320,7 +423,10 @@ class TestApiSessions:
         _conn, db_path = populated_db
         with (
             patch("src.dashboard_api.DB_PATH", db_path),
-            patch("src.dashboard_api._read_dashboard_config", return_value={"hidden_sessions": ["sess-1"]}),
+            patch(
+                "src.dashboard_api._read_dashboard_config",
+                return_value={"hidden_sessions": ["sess-1"]},
+            ),
             patch("src.dashboard_api.get_running_sessions", return_value={}),
             patch("src.dashboard_api.get_session_event_data", return_value=EventData()),
             patch("src.dashboard_api.get_claude_sessions", return_value=[]),
@@ -402,13 +508,10 @@ class TestApiSessionTurns:
         assert [turn["turn_index"] for turn in earlier.json()["turns"]] == [0]
         assert earlier.json()["has_earlier"] is False
 
-    def test_recovers_missing_assistant_responses_from_events(
-        self, client, populated_db, tmp_path
-    ):
+    def test_recovers_missing_assistant_responses_from_events(self, client, populated_db, tmp_path):
         conn, db_path = populated_db
         conn.execute(
-            "UPDATE turns SET assistant_response = NULL "
-            "WHERE session_id = ? AND turn_index = 0",
+            "UPDATE turns SET assistant_response = NULL WHERE session_id = ? AND turn_index = 0",
             ("sess-1",),
         )
         conn.commit()
@@ -440,17 +543,12 @@ class TestApiSessionTurns:
             response = client.get("/api/session/sess-1/turns?limit=1")
 
         assert response.status_code == 200
-        assert response.json()["turns"][0]["assistant_response"] == (
-            "Recovered assistant answer"
-        )
+        assert response.json()["turns"][0]["assistant_response"] == ("Recovered assistant answer")
 
-    def test_does_not_guess_when_user_content_is_ambiguous(
-        self, client, populated_db, tmp_path
-    ):
+    def test_does_not_guess_when_user_content_is_ambiguous(self, client, populated_db, tmp_path):
         conn, db_path = populated_db
         conn.execute(
-            "UPDATE turns SET assistant_response = NULL "
-            "WHERE session_id = ? AND turn_index = 0",
+            "UPDATE turns SET assistant_response = NULL WHERE session_id = ? AND turn_index = 0",
             ("sess-1",),
         )
         conn.commit()
@@ -513,8 +611,6 @@ class TestApiFiles:
 
 class TestApiProcesses:
     def test_returns_dict(self, client):
-        from dataclasses import asdict
-
         fake = {"sess-1": ProcessInfo(pid=999, state="working")}
         with (
             patch("src.dashboard_api.get_running_sessions", return_value=fake),
@@ -530,7 +626,9 @@ class TestApiProcesses:
 
 class TestApiFocus:
     def test_success(self, client):
-        with patch("src.dashboard_api.focus_session_window", return_value=(True, "Focused: Terminal")):
+        with patch(
+            "src.dashboard_api.focus_session_window", return_value=(True, "Focused: Terminal")
+        ):
             resp = client.post("/api/focus/sess-1")
         assert resp.status_code == 200
         data = resp.json()
@@ -600,7 +698,9 @@ class TestApiKill:
         assert resp.json()["success"] is False
 
     def test_success_unix(self, client):
-        running = {"sess-1": ProcessInfo(pid=1234, state="working", cmdline="copilot --resume sess-1")}
+        running = {
+            "sess-1": ProcessInfo(pid=1234, state="working", cmdline="copilot --resume sess-1")
+        }
         with (
             patch("src.dashboard_api.get_running_sessions", return_value=running),
             patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
@@ -615,7 +715,9 @@ class TestApiKill:
         mock_kill.assert_called_once_with(1234, signal.SIGTERM)
 
     def test_success_windows(self, client):
-        running = {"sess-1": ProcessInfo(pid=5678, state="working", cmdline="copilot --resume sess-1")}
+        running = {
+            "sess-1": ProcessInfo(pid=5678, state="working", cmdline="copilot --resume sess-1")
+        }
         with (
             patch("src.dashboard_api.get_running_sessions", return_value=running),
             patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
@@ -631,7 +733,9 @@ class TestApiKill:
         assert str(5678) in args
 
     def test_kill_failure(self, client):
-        running = {"sess-1": ProcessInfo(pid=1234, state="working", cmdline="copilot --resume sess-1")}
+        running = {
+            "sess-1": ProcessInfo(pid=1234, state="working", cmdline="copilot --resume sess-1")
+        }
         with (
             patch("src.dashboard_api.get_running_sessions", return_value=running),
             patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
@@ -682,36 +786,54 @@ class TestSessionsFromEvents:
         session_dir = tmp_path / "session-state" / "test-sess-001"
         session_dir.mkdir(parents=True)
         events = [
-            json.dumps({
-                "type": "session.start",
-                "data": {"sessionId": "test-sess-001", "startTime": "2026-03-01T10:00:00Z"},
-                "timestamp": "2026-03-01T10:00:00Z",
-            }),
-            json.dumps({
-                "type": "session.resume",
-                "data": {"context": {"cwd": "/home/user/project", "branch": "main", "repository": "org/repo"}},
-                "timestamp": "2026-03-01T10:00:01Z",
-            }),
-            json.dumps({
-                "type": "user.message",
-                "data": {"content": "Fix the authentication bug"},
-                "timestamp": "2026-03-01T10:00:05Z",
-            }),
-            json.dumps({
-                "type": "assistant.turn_end",
-                "data": {"turnId": "0"},
-                "timestamp": "2026-03-01T10:05:00Z",
-            }),
-            json.dumps({
-                "type": "user.message",
-                "data": {"content": "Now add tests"},
-                "timestamp": "2026-03-01T10:06:00Z",
-            }),
-            json.dumps({
-                "type": "assistant.turn_end",
-                "data": {"turnId": "1"},
-                "timestamp": "2026-03-01T10:10:00Z",
-            }),
+            json.dumps(
+                {
+                    "type": "session.start",
+                    "data": {"sessionId": "test-sess-001", "startTime": "2026-03-01T10:00:00Z"},
+                    "timestamp": "2026-03-01T10:00:00Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "session.resume",
+                    "data": {
+                        "context": {
+                            "cwd": "/home/user/project",
+                            "branch": "main",
+                            "repository": "org/repo",
+                        }
+                    },
+                    "timestamp": "2026-03-01T10:00:01Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "user.message",
+                    "data": {"content": "Fix the authentication bug"},
+                    "timestamp": "2026-03-01T10:00:05Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant.turn_end",
+                    "data": {"turnId": "0"},
+                    "timestamp": "2026-03-01T10:05:00Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "user.message",
+                    "data": {"content": "Now add tests"},
+                    "timestamp": "2026-03-01T10:06:00Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant.turn_end",
+                    "data": {"turnId": "1"},
+                    "timestamp": "2026-03-01T10:10:00Z",
+                }
+            ),
         ]
         (session_dir / "events.jsonl").write_text("\n".join(events), encoding="utf-8")
         return str(tmp_path / "session-state")
@@ -791,21 +913,27 @@ class TestSessionsFromEvents:
         session_dir = tmp_path / "session-state" / "test-sess-002"
         session_dir.mkdir(parents=True)
         events = [
-            json.dumps({
-                "type": "tool.execution_start",
-                "data": {"toolName": "powershell"},
-                "timestamp": "2026-03-01T10:00:00Z",
-            }),
-            json.dumps({
-                "type": "tool.execution_start",
-                "data": {"toolName": "powershell"},
-                "timestamp": "2026-03-01T10:00:01Z",
-            }),
-            json.dumps({
-                "type": "tool.execution_start",
-                "data": {"toolName": "view"},
-                "timestamp": "2026-03-01T10:00:02Z",
-            }),
+            json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "data": {"toolName": "powershell"},
+                    "timestamp": "2026-03-01T10:00:00Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "data": {"toolName": "powershell"},
+                    "timestamp": "2026-03-01T10:00:01Z",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "data": {"toolName": "view"},
+                    "timestamp": "2026-03-01T10:00:02Z",
+                }
+            ),
         ]
         (session_dir / "events.jsonl").write_text("\n".join(events), encoding="utf-8")
         with (

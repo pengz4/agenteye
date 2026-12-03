@@ -201,8 +201,11 @@ export function requestCoachPractice(id: string): Promise<AgentTask> {
 // ── Session data ─────────────────────────────────────────────────────────────
 
 /** Fetch all sessions with enriched metadata (groups, restart cmds, etc.). */
-export function fetchSessions(): Promise<Session[]> {
-  return get<Session[]>("/api/sessions");
+export function fetchSessions(
+  options: { scope?: "all" | "dashboard" } = {},
+): Promise<Session[]> {
+  const query = options.scope ? `?scope=${options.scope}` : "";
+  return get<Session[]>(`/api/sessions${query}`);
 }
 
 export function fetchSessionCounts(activeIds: string[]): Promise<SessionCounts> {

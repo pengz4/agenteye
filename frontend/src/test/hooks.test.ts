@@ -688,7 +688,9 @@ describe("useSessions", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    expect(mockFetch).toHaveBeenCalledWith("/api/sessions?token=test-token");
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/sessions?scope=dashboard&token=test-token",
+    );
     expect(mockFetch).toHaveBeenCalledWith("/api/processes?token=test-token");
   });
 

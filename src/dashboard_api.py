@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -54,6 +54,8 @@ from .constants import (
     ACHIEVEMENT_LEDGER_PATH,
     AI_COACH_OUTBOX,
     DASHBOARD_CONFIG_PATH,
+    DASHBOARD_SESSION_LIMIT,
+    DASHBOARD_SESSION_WINDOW_MS,
     DEFAULT_PLAN_FILES,
     PYPI_FETCH_TIMEOUT,
     PYPI_PACKAGE_URL,
@@ -227,37 +229,102 @@ def _task_sync_loop() -> None:
             logger.exception("Background task synchronization failed")
 
 
-def _build_session_list() -> list[dict]:
+def _dashboard_session_visible(
+    session: dict[str, Any],
+    *,
+    running_ids: set[str],
+    cutoff: datetime,
+) -> bool:
+    session_id = str(session.get("id") or "")
+    if session_id in running_ids:
+        return True
+    try:
+        updated = datetime.fromisoformat(
+            str(session.get("updated_at") or "").replace("Z", "+00:00")
+        )
+    except (TypeError, ValueError):
+        return False
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=UTC)
+    return updated >= cutoff
+
+
+def _build_session_list(
+    scope: Literal["all", "dashboard"] = "all",
+    now: datetime | None = None,
+) -> list[dict]:
     """Build the session list (shared by /api/sessions and the sync loop)."""
     result: list[dict] = []
+    reference_time = now or datetime.now(UTC)
+    cutoff = reference_time - timedelta(milliseconds=DASHBOARD_SESSION_WINDOW_MS)
+    copilot_running = get_running_sessions()
+    try:
+        claude_running = get_running_claude_sessions()
+    except Exception:
+        logger.exception("Error loading running Claude Code sessions")
+        claude_running = {}
+    try:
+        scout_running = get_running_scout_sessions()
+    except Exception:
+        logger.exception("Error loading running Scout sessions")
+        scout_running = {}
+    running_ids = {
+        *copilot_running.keys(),
+        *claude_running.keys(),
+        *scout_running.keys(),
+    }
 
     try:
         db = get_db()
         try:
-            rows = db.execute(_SESSIONS_QUERY).fetchall()
+            if scope == "dashboard":
+                placeholders = ",".join("?" for _ in running_ids)
+                running_clause = f" OR s.id IN ({placeholders})" if running_ids else ""
+                running_order = (
+                    f"CASE WHEN s.id IN ({placeholders}) THEN 0 ELSE 1 END, " if running_ids else ""
+                )
+                query = _SESSIONS_QUERY.replace(
+                    "    ORDER BY s.updated_at DESC",
+                    "    WHERE s.updated_at >= ?"
+                    + running_clause
+                    + f"\n    ORDER BY {running_order}s.updated_at DESC"
+                    + "\n    LIMIT ?",
+                )
+                params = [
+                    cutoff.isoformat(),
+                    *sorted(running_ids),
+                    *sorted(running_ids),
+                    DASHBOARD_SESSION_LIMIT,
+                ]
+                rows = db.execute(query, params).fetchall()
+            else:
+                rows = db.execute(_SESSIONS_QUERY).fetchall()
         finally:
             db.close()
 
-        running = get_running_sessions()
         for r in rows:
             s = dict(r)
             s["source"] = "copilot"
-            proc = running.get(s["id"])
+            proc = copilot_running.get(s["id"])
             evt = get_session_event_data(s["id"], is_running=proc is not None)
             result.append(_enrich_session(s, proc, evt))
     except FileNotFoundError:
         logger.debug("Copilot session store not found, falling back to events.jsonl")
-        result.extend(_sessions_from_events())
+        result.extend(
+            _sessions_from_events(
+                running=copilot_running,
+                scope=scope,
+                cutoff=cutoff,
+            )
+        )
 
     try:
-        claude_running = get_running_claude_sessions()
         claude_sessions = get_claude_sessions(running=claude_running)
         result.extend(claude_sessions)
     except Exception:
         logger.exception("Error loading Claude Code sessions")
 
     try:
-        scout_running = get_running_scout_sessions()
         scout_sessions = get_scout_sessions(running=scout_running)
         result.extend(scout_sessions)
     except Exception:
@@ -267,6 +334,22 @@ def _build_session_list() -> list[dict]:
     hidden_ids = _get_hidden_session_ids(visible_ids=visible_ids)
     if hidden_ids:
         result = [s for s in result if s.get("id") not in hidden_ids]
+
+    if scope == "dashboard":
+        result = [
+            session
+            for session in result
+            if _dashboard_session_visible(
+                session,
+                running_ids=running_ids,
+                cutoff=cutoff,
+            )
+        ]
+        running_result = [session for session in result if session.get("id") in running_ids]
+        recent_result = [session for session in result if session.get("id") not in running_ids]
+        running_result.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
+        recent_result.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
+        return (running_result + recent_result)[:DASHBOARD_SESSION_LIMIT]
 
     result.sort(key=lambda s: s.get("updated_at", ""), reverse=True)
     return result
@@ -634,7 +717,12 @@ def _enrich_session(s: dict, proc: ProcessInfo | None, evt: EventData) -> dict:
     return s
 
 
-def _sessions_from_events() -> list[dict]:
+def _sessions_from_events(
+    *,
+    running: dict[str, ProcessInfo] | None = None,
+    scope: Literal["all", "dashboard"] = "all",
+    cutoff: datetime | None = None,
+) -> list[dict]:
     """Build Copilot session list from events.jsonl when session-store.db is absent.
 
     Scans ``~/.copilot/session-state/*/events.jsonl`` to extract session
@@ -644,7 +732,7 @@ def _sessions_from_events() -> list[dict]:
     if not os.path.isdir(SESSION_STATE_DIR):
         return []
 
-    running = get_running_sessions()
+    running = running if running is not None else get_running_sessions()
     sessions: list[dict] = []
 
     for entry in os.listdir(SESSION_STATE_DIR):
@@ -705,6 +793,18 @@ def _sessions_from_events() -> list[dict]:
             continue
 
         if not created_at:
+            continue
+
+        candidate = {"id": sid, "updated_at": updated_at or created_at}
+        if (
+            scope == "dashboard"
+            and cutoff is not None
+            and not _dashboard_session_visible(
+                candidate,
+                running_ids=set(running),
+                cutoff=cutoff,
+            )
+        ):
             continue
 
         proc = running.get(sid)
@@ -1003,9 +1103,9 @@ def _reconcile_achievement_handoff() -> tuple[int, int]:
 
 
 @app.get("/api/sessions", response_model=list[SessionResponse])
-def api_sessions():
+def api_sessions(scope: Literal["all", "dashboard"] = "all"):
     """List all sessions with enriched metadata."""
-    return _build_session_list()
+    return _build_session_list(scope=scope)
 
 
 def _recent_session_ids(active_ids: set[str] | None = None) -> set[str]:

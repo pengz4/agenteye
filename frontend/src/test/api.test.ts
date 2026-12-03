@@ -56,6 +56,14 @@ describe("API client", () => {
       expect(result).toEqual([{ id: "abc" }]);
     });
 
+    it("fetchSessions can request the dashboard scope", async () => {
+      mockFetch.mockReturnValue(jsonResponse([{ id: "abc" }]));
+      await fetchSessions({ scope: "dashboard" });
+      expect(mockFetch).toHaveBeenCalledWith(
+        `/api/sessions?scope=dashboard${T.replace("?", "&")}`,
+      );
+    });
+
     it("fetchProcesses calls /api/processes", async () => {
       mockFetch.mockReturnValue(jsonResponse({ abc: { pid: 123 } }));
       const result = await fetchProcesses();
