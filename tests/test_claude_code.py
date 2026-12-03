@@ -25,6 +25,7 @@ from src.claude_code import (
     get_claude_session_turns,
     get_claude_sessions,
 )
+from src.models import ProcessInfo
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -157,6 +158,21 @@ class TestGetClaudeSessions:
         assert sessions == []
         read_cwd.assert_not_called()
         read_transcript.assert_not_called()
+
+    def test_dashboard_limit_prioritizes_running_claude_session(self, claude_projects):
+        running = {
+            f"{SESSION_ID_PREFIX}aaaa-1111": ProcessInfo(pid=1, state="waiting"),
+        }
+        with patch("src.claude_code.CLAUDE_PROJECTS_DIR", claude_projects):
+            sessions = get_claude_sessions(
+                running=running,
+                updated_since=datetime(2026, 1, 1, tzinfo=UTC),
+                limit=1,
+            )
+
+        assert [session["id"] for session in sessions] == [
+            f"{SESSION_ID_PREFIX}aaaa-1111"
+        ]
 
     def test_returns_sessions_from_index(self, claude_projects):
         with patch("src.claude_code.CLAUDE_PROJECTS_DIR", claude_projects):

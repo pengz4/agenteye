@@ -469,10 +469,19 @@ def get_scout_sessions(
                 query = _SESSIONS_QUERY.replace(
                     "    ORDER BY s.updated_at DESC",
                     f"    WHERE s.updated_at >= ?{running_clause}"
-                    "\n    ORDER BY s.updated_at DESC"
+                    + (
+                        f"\n    ORDER BY CASE WHEN s.id IN ({placeholders}) THEN 0 ELSE 1 END, "
+                        "s.updated_at DESC"
+                        if running_raw_ids
+                        else "\n    ORDER BY s.updated_at DESC"
+                    )
                     + ("\n    LIMIT ?" if limit is not None else ""),
                 )
-                params: list[object] = [updated_since.isoformat(), *running_raw_ids]
+                params: list[object] = [
+                    updated_since.isoformat(),
+                    *running_raw_ids,
+                    *running_raw_ids,
+                ]
                 if limit is not None:
                     params.append(limit)
                 rows = db.execute(query, params).fetchall()
@@ -519,6 +528,12 @@ def _sessions_from_events(
         session_ids = os.listdir(SCOUT_SESSION_STATE_DIR)
     except OSError:
         return sessions
+    session_ids.sort(
+        key=lambda sid: (
+            SESSION_ID_PREFIX + sid not in running,
+            sid,
+        )
+    )
     for sid in session_ids:
         path = _events_file(sid)
         if not os.path.exists(path):

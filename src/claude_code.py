@@ -341,8 +341,12 @@ def get_claude_sessions(
         except OSError as e:
             logger.debug("Error scanning %s: %s", project_path, e)
 
-    sessions.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
-    return sessions[:limit] if limit is not None else sessions
+    running_sessions = [session for session in sessions if session["id"] in running]
+    recent_sessions = [session for session in sessions if session["id"] not in running]
+    for group in (running_sessions, recent_sessions):
+        group.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
+    ordered = running_sessions + recent_sessions
+    return ordered[:limit] if limit is not None else ordered
 
 
 def _derive_repository(cwd: str) -> str:
