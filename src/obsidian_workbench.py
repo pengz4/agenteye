@@ -199,6 +199,33 @@ def _safe_daily_relative(vault: Path, folder: str, filename: str) -> str | None:
         return None
 
 
+def _task_aggregates(
+    tasks: list[dict[str, Any]], queued_intake: int
+) -> tuple[dict[str, int], dict[str, int]]:
+    task_counts: Counter[str] = Counter(task.get("status", "") for task in tasks)
+    achievement_counts: Counter[str] = Counter(
+        task.get("achievement_status", "not_candidate") for task in tasks
+    )
+    return (
+        {
+            "total": len(tasks),
+            "active": task_counts["active"] + task_counts["blocked"],
+            "review": task_counts["awaiting_confirmation"] + task_counts["blocked"],
+            "completed": task_counts["completed"],
+            "cross_day": sum(
+                1 for task in tasks if task.get("start_date") != task.get("last_activity_date")
+            ),
+        },
+        {
+            "candidate": achievement_counts["candidate"],
+            "pending_intake": achievement_counts["pending_intake"],
+            "queued_intake": queued_intake,
+            "linked": achievement_counts["linked"],
+            "skipped": achievement_counts["skipped"],
+        },
+    )
+
+
 def get_obsidian_overview(
     config: dict[str, Any],
     *,
@@ -275,11 +302,7 @@ def get_obsidian_overview(
     daily_name = _format_daily_name(today, daily_format)
     daily_relative = _safe_daily_relative(vault, daily_folder, daily_name)
     daily_exists = daily_relative is not None and (vault / daily_relative).is_file()
-    task_counts: Counter[str] = Counter(task.get("status", "") for task in tasks)
-    achievement_counts: Counter[str] = Counter(
-        task.get("achievement_status", "not_candidate") for task in tasks
-    )
-    cross_day = sum(1 for task in tasks if task.get("start_date") != task.get("last_activity_date"))
+    task_aggregates, achievement_aggregates = _task_aggregates(tasks, queued_intake)
     achievement_relative = "Achievements"
     links = {
         "vault": _obsidian_url(vault, ""),
@@ -296,20 +319,64 @@ def get_obsidian_overview(
             "daily_note_exists": daily_exists,
             "daily_note_name": daily_name,
         },
-        "tasks": {
-            "total": len(tasks),
-            "active": task_counts["active"] + task_counts["blocked"],
-            "review": task_counts["awaiting_confirmation"] + task_counts["blocked"],
-            "completed": task_counts["completed"],
-            "cross_day": cross_day,
-        },
-        "achievements": {
-            "candidate": achievement_counts["candidate"],
-            "pending_intake": achievement_counts["pending_intake"],
-            "queued_intake": queued_intake,
-            "linked": achievement_counts["linked"],
-            "skipped": achievement_counts["skipped"],
-        },
+        "tasks": task_aggregates,
+        "achievements": achievement_aggregates,
         "recent_notes": _recent_notes(vault, task_folder, daily_folder),
         "links": links,
+    }
+
+
+def get_obsidian_attention(
+    config: dict[str, Any],
+    *,
+    tasks: list[dict[str, Any]],
+    now: datetime | None = None,
+    queued_intake: int = 0,
+) -> dict[str, Any]:
+    """Return cached vault and aggregate state for the lightweight attention endpoint."""
+    obsidian = config.get("obsidian", {})
+    stack = config.get("stack", {})
+    enabled = isinstance(obsidian, dict) and bool(obsidian.get("enabled", False))
+    configured = (str(obsidian.get("vault_path") or "") if isinstance(obsidian, dict) else "") or (
+        str(stack.get("obsidian_vault") or "") if isinstance(stack, dict) else ""
+    )
+    task_aggregates, achievement_aggregates = _task_aggregates(tasks, queued_intake)
+    today = (now or datetime.now(UTC)).astimezone(UTC).date().isoformat()
+    if not enabled or not configured:
+        return {
+            "git": {
+                "branch": "",
+                "dirty_count": 0,
+                "last_commit": "",
+                "last_commit_at": "",
+                "status": "not_a_repository",
+            },
+            "today": {"date": today, "daily_note_exists": False, "daily_note_name": ""},
+            "tasks": task_aggregates,
+            "achievements": achievement_aggregates,
+        }
+
+    vault = Path(configured).expanduser()
+    if not (vault / ".obsidian").is_dir():
+        return {
+            "git": _cached_git_summary(vault),
+            "today": {"date": today, "daily_note_exists": False, "daily_note_name": ""},
+            "tasks": task_aggregates,
+            "achievements": achievement_aggregates,
+        }
+
+    daily_folder, daily_format = _daily_config(vault)
+    daily_name = _format_daily_name(today, daily_format)
+    daily_relative = _safe_daily_relative(vault, daily_folder, daily_name)
+    return {
+        "git": _cached_git_summary(vault),
+        "today": {
+            "date": today,
+            "daily_note_exists": (
+                daily_relative is not None and (vault / daily_relative).is_file()
+            ),
+            "daily_note_name": daily_name,
+        },
+        "tasks": task_aggregates,
+        "achievements": achievement_aggregates,
     }

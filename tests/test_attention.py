@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from unittest.mock import MagicMock, patch
 
 from src.attention import build_attention_overview
 
@@ -163,3 +164,43 @@ def test_attention_sorting_is_stable_across_input_order():
     assert [item["kind"] for item in first["items"]] == expected
     assert [item["kind"] for item in second["items"]] == expected
     assert first == second
+
+
+def test_attention_endpoint_aggregates_existing_sources_without_task_payloads(client):
+    task = _task(status="awaiting_confirmation")
+    store = MagicMock()
+    store.list.return_value = [task]
+    bridge = MagicMock()
+    bridge.queued_intake_count.return_value = 0
+
+    with (
+        patch("src.dashboard_api._get_task_store", return_value=store),
+        patch("src.dashboard_api._reviewable_tasks", return_value=[task]),
+        patch(
+            "src.dashboard_api._current_processes",
+            return_value={"session-1": {"state": "waiting"}},
+        ),
+        patch(
+            "src.dashboard_api.get_skill_feedback_overview",
+            return_value={"pending_count": 1},
+        ),
+        patch(
+            "src.dashboard_api.get_obsidian_attention",
+            return_value={"git": {"dirty_count": 2}},
+        ),
+        patch("src.dashboard_api._get_achievement_bridge", return_value=bridge),
+    ):
+        response = client.get("/api/attention")
+
+    assert response.status_code == 200
+    assert response.json()["counts"] == {
+        "waiting_agents": 1,
+        "task_reviews": 1,
+        "achievement_pending": 0,
+        "coach_pending": 0,
+        "skill_reviews": 1,
+        "obsidian_dirty": 2,
+    }
+    assert task["title"] not in response.text
+    assert task["summary"] not in response.text
+    assert task["cwd"] not in response.text

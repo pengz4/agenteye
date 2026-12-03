@@ -27,6 +27,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,6 +36,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .__version__ import __personal_version__, __version__
 from .achievement_bridge import AchievementBridge
+from .attention import build_attention_overview
 from .claude_code import (
     SESSION_ID_PREFIX as CC_PREFIX,
 )
@@ -71,7 +73,7 @@ from .grouping import get_group_name
 from .memory_workbench import get_memory_overview
 from .models import EventData, ProcessInfo, VersionCache
 from .obsidian_sync import ObsidianSync, ObsidianSyncConfig, discover_obsidian_vault
-from .obsidian_workbench import get_obsidian_overview
+from .obsidian_workbench import get_obsidian_attention, get_obsidian_overview
 from .process_tracker import (
     focus_session_window,
     get_cached_running_sessions,
@@ -81,6 +83,7 @@ from .process_tracker import (
 )
 from .schemas import (
     ActionResponse,
+    AttentionOverviewResponse,
     AutostartStatusResponse,
     FileEntryResponse,
     MemoryOverviewResponse,
@@ -1065,6 +1068,27 @@ def api_tasks(status: str | None = None):
     return _enrich_tasks_from_session_store(tasks)
 
 
+@app.get("/api/attention", response_model=AttentionOverviewResponse)
+def api_attention():
+    """Return a privacy-safe aggregate of work that can advance now."""
+    tasks = _reviewable_tasks(_get_task_store().list())
+    pending_keys = {
+        str(task["achievement_source_key"])
+        for task in tasks
+        if task.get("achievement_status") == "pending_intake" and task.get("achievement_source_key")
+    }
+    return build_attention_overview(
+        tasks=tasks,
+        processes=_current_processes(),
+        skill_feedback=get_skill_feedback_overview(),
+        obsidian=get_obsidian_attention(
+            _read_dashboard_config(),
+            tasks=tasks,
+            queued_intake=_get_achievement_bridge().queued_intake_count(pending_keys),
+        ),
+    )
+
+
 @app.get("/api/control-plane")
 def api_control_plane(request: Request):
     """Return a safe overview of the local personal-agent runtime stack."""
@@ -1605,21 +1629,20 @@ def api_files():
     return [dict(r) for r in rows]
 
 
+def _current_processes() -> dict[str, dict[str, Any]]:
+    result = {sid: asdict(info) for sid, info in get_running_sessions().items()}
+    for loader in (get_running_claude_sessions, get_running_scout_sessions):
+        try:
+            result.update({sid: asdict(info) for sid, info in loader().items()})
+        except Exception as exc:
+            logger.debug("Error loading process source: %s", exc)
+    return result
+
+
 @app.get("/api/processes", response_model=dict[str, ProcessResponse])
 def api_processes():
     """Return currently running copilot, Claude, and Scout sessions mapped by session ID."""
-    result = {sid: asdict(info) for sid, info in get_running_sessions().items()}
-    try:
-        claude = get_running_claude_sessions()
-        result.update({sid: asdict(info) for sid, info in claude.items()})
-    except Exception as e:
-        logger.debug("Error getting Claude processes: %s", e)
-    try:
-        scout = get_running_scout_sessions()
-        result.update({sid: asdict(info) for sid, info in scout.items()})
-    except Exception as e:
-        logger.debug("Error getting Scout processes: %s", e)
-    return result
+    return _current_processes()
 
 
 @app.post("/api/kill/{session_id:path}", response_model=ActionResponse)
