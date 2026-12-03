@@ -7,7 +7,7 @@ automatic OpenAPI schema generation + Swagger UI.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -232,6 +232,41 @@ class TaskSplitRequest(BaseModel):
 class TaskMergeRequest(BaseModel):
     target_id: str
     source_id: str
+
+
+# ── Attention (/api/attention) ─────────────────────────────────────────────
+
+
+class AttentionCounts(BaseModel):
+    waiting_agents: int = 0
+    task_reviews: int = 0
+    achievement_pending: int = 0
+    coach_pending: int = 0
+    skill_reviews: int = 0
+    obsidian_dirty: int = 0
+
+
+class AttentionItem(BaseModel):
+    kind: Literal[
+        "waiting_agent",
+        "task_review",
+        "achievement_pending",
+        "coach_pending",
+        "skill_review",
+        "obsidian_drift",
+    ]
+    severity: Literal["urgent", "attention", "info"]
+    count: int
+    label: str
+    detail: str
+    target: str
+
+
+class AttentionOverviewResponse(BaseModel):
+    generated_at: str
+    total_actionable: int
+    items: list[AttentionItem] = Field(default_factory=list)
+    counts: AttentionCounts = Field(default_factory=AttentionCounts)
 
 
 # ── Workbenches (/api/memory-overview, /api/obsidian-overview) ──────────────
