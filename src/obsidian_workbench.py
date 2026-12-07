@@ -303,11 +303,10 @@ def get_obsidian_overview(
     daily_relative = _safe_daily_relative(vault, daily_folder, daily_name)
     daily_exists = daily_relative is not None and (vault / daily_relative).is_file()
     task_aggregates, achievement_aggregates = _task_aggregates(tasks, queued_intake)
-    achievement_relative = "Achievements"
-    links = {
-        "vault": _obsidian_url(vault, ""),
-        "achievements": _obsidian_url(vault, achievement_relative),
-    }
+    links = {"vault": _obsidian_url(vault, "")}
+    achievement_relative = _safe_daily_relative(vault, "Achievements", "Achievements Index.md")
+    if achievement_relative is not None and (vault / achievement_relative).is_file():
+        links["achievements"] = _obsidian_url(vault, achievement_relative)
     if daily_relative is not None:
         links["daily_note"] = _obsidian_url(vault, daily_relative)
     return {

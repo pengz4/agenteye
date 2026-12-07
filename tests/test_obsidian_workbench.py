@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from src.obsidian_workbench import get_obsidian_attention, get_obsidian_overview
 
@@ -35,6 +36,7 @@ def test_obsidian_overview_aggregates_vault_git_daily_task_and_achievement_state
     (vault / "AgentEye" / "Tasks").mkdir(parents=True)
     (vault / "AgentEye" / "Tasks" / "task-a.md").write_text("PRIVATE TASK BODY", encoding="utf-8")
     (vault / "Achievements" / "Daily").mkdir(parents=True)
+    (vault / "Achievements" / "Achievements Index.md").touch()
     (vault / "Achievements" / "Daily" / "2026-11-23-achievement-work-summary.md").write_text(
         "PRIVATE ACHIEVEMENT BODY", encoding="utf-8"
     )
@@ -80,10 +82,23 @@ def test_obsidian_overview_aggregates_vault_git_daily_task_and_achievement_state
         "queued_intake": 0,
     }
     assert result["links"]["daily_note"].startswith("obsidian://open?")
-    assert result["links"]["achievements"].startswith("obsidian://open?")
+    url = urlsplit(result["links"]["achievements"])
+    assert url.scheme == "obsidian" and url.netloc == "open"
+    assert parse_qs(url.query)["file"] == ["Achievements/Achievements Index"]
     assert "Private/secret.md" not in serialized
     assert "PRIVATE NOTE BODY" not in serialized
     assert str(vault) not in serialized
+
+
+def test_obsidian_overview_omits_achievement_link_if_index_is_missing(tmp_path):
+    (tmp_path / ".obsidian").mkdir()
+    (tmp_path / "Achievements").mkdir()
+
+    result = get_obsidian_overview(
+        {"obsidian": {"enabled": True, "vault_path": str(tmp_path)}}, tasks=[]
+    )
+
+    assert "achievements" not in result["links"]
 
 
 def test_obsidian_attention_uses_only_cached_git_and_aggregate_state(tmp_path):
