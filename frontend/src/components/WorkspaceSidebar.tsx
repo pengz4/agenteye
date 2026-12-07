@@ -54,7 +54,7 @@ export default function WorkspaceSidebar({
   const dispatch = useAppDispatch();
   const counts: Partial<Record<Tab, number>> = {
     today: attention?.total_actionable,
-    active: attention?.counts?.waiting_agents ?? activeCount,
+    active: activeCount,
     previous: previousCount,
     tasks: attention?.counts
       ? attention.counts.task_reviews +

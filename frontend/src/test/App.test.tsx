@@ -120,10 +120,13 @@ describe("App", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
+    const navigation = within(screen.getByRole("navigation", { name: "Workspace navigation" }));
+    expect(await navigation.findByRole("button", { name: "Active2" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /Open queue/ }));
     const activePanel = document.querySelector(".tab-panel.active") as HTMLElement;
     expect(await within(activePanel).findAllByText("Waiting session")).not.toHaveLength(0);
     expect(within(activePanel).queryByText("Working session")).not.toBeInTheDocument();
+    expect(await navigation.findByRole("button", { name: "Active2" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#active?state=waiting");
     vi.unstubAllGlobals();
   });
@@ -258,7 +261,9 @@ describe("App", () => {
   it("removes session search and widgets from Task Review", async () => {
     const fetchMock = vi.fn((url: string) => {
       let payload: unknown = {};
-      if (String(url).includes("/api/session-counts")) {
+      if (String(url).includes("/api/attention")) {
+        payload = { total_actionable: 0, items: [], counts: { waiting_agents: 0 } };
+      } else if (String(url).includes("/api/session-counts")) {
         payload = { active: 4, previous: 12 };
       } else if (
         String(url).includes("/api/sessions")
