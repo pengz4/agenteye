@@ -45,6 +45,19 @@ const overview: AttentionOverview = {
 };
 
 describe("TodayDashboard", () => {
+  it("keeps the Achievement queue accessible when there are no actionable items", () => {
+    const onOpenTarget = vi.fn();
+    render(<TodayDashboard
+      overview={{ ...overview, total_actionable: 0, items: [] }}
+      loading={false}
+      error={null}
+      onOpenTarget={onOpenTarget}
+      onRetry={vi.fn()}
+    />);
+    expect(screen.getByRole("heading", { name: "All clear" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "View Achievement queue" }));
+    expect(onOpenTarget).toHaveBeenCalledWith("#tasks?queue=achievement");
+  });
   it("renders urgent work first with counts, details, and concrete actions", () => {
     render(
       <TodayDashboard

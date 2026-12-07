@@ -701,6 +701,30 @@ def test_pending_intake_request_is_retried_after_outbox_failure(client, tmp_path
     assert second.json()["tasks"][0]["achievement_status"] == "pending_intake"
 
 
+def test_manual_queue_retry_failure_preserves_pending_timestamp(client, tmp_path):
+    task_db = tmp_path / "tasks.db"
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(task_db)),
+        patch("src.dashboard_api._read_dashboard_config", return_value={"achievement": {
+            "ledger_path": str(tmp_path / "ledger.md"),
+            "intake_outbox": str(tmp_path / "intake.jsonl"),
+        }}),
+        patch("src.dashboard_api._build_session_list", return_value=[{**ACTIVE_SESSION, "state": "idle"}]),
+        patch("src.dashboard_api.api_session_detail", side_effect=lambda _sid: _session_detail()),
+        patch("src.dashboard_api.AchievementBridge.enqueue_intake", side_effect=OSError("disk full")),
+    ):
+        task = client.post("/api/tasks/sync").json()["tasks"][0]
+        client.post(f"/api/task/{task['id']}/confirm")
+        route = f"/api/task/{task['id']}/achievement/request"
+        assert client.post(route).status_code == 503
+        pending = client.get("/api/tasks").json()[0]
+        assert client.post(route).status_code == 503
+        retried = client.get("/api/tasks").json()[0]
+
+    assert retried["achievement_status"] == "pending_intake"
+    assert retried["updated_at"] == pending["updated_at"]
+
+
 def test_coach_request_is_idempotent_after_success(client, tmp_path):
     task_db = tmp_path / "tasks.db"
     ledger = tmp_path / "ACHIEVEMENT_LOG.md"

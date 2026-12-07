@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { AgentTask } from "../types";
 import SessionConversationOverlay from "./SessionConversationOverlay";
+import { showToast } from "./Toast";
 
 interface TaskListProps {
   tasks: AgentTask[];
@@ -34,6 +35,33 @@ const TASK_STATUS: Record<
   completed: { label: "Completed", tone: "completed" },
   merged: { label: "Merged", tone: "neutral" },
 };
+
+const INTAKE_STATUS = {
+  queued: "Queued — waiting for evaluation",
+  waiting_to_queue: "Waiting to be queued",
+  not_queued: "Request not queued",
+  unavailable: "Queue status unavailable",
+} as const;
+
+function IntakeEvaluation({ sourceKey }: { sourceKey: string }) {
+  const prompt = `Use the achievement-intake skill to evaluate only the AgentEye queued request with source_key ${JSON.stringify(sourceKey)}. Verify the evidence and check for an existing ledger entry before recording; leave other requests untouched.`;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      showToast("Copilot prompt copied", "success");
+    } catch {
+      showToast("Clipboard unavailable. Select and copy the prompt manually.", "error");
+    }
+  };
+  return (
+    <details>
+      <summary>Evaluate in Copilot</summary>
+      <p>Paste this prompt into Copilot to evaluate this request.</p>
+      <textarea aria-label="Copilot intake prompt" readOnly value={prompt} rows={4} />
+      <button type="button" className="view-btn" onClick={() => void copy()}>Copy prompt</button>
+    </details>
+  );
+}
 
 const GENERIC_PROMPTS = [
   /^reply\s+exactly\s+ready\.?$/i,
@@ -139,7 +167,9 @@ function TaskCard({
             </div>
           )}
           {task.achievement_status === "pending_intake" && (
-            <div className="task-review-note is-warn">Achievement intake pending</div>
+            <div className="task-review-note is-warn">
+              {INTAKE_STATUS[task.achievement_intake_state ?? "unavailable"]}
+            </div>
           )}
           {task.achievement_status === "skipped" && (
             <div className="task-review-reference">Achievement skipped</div>
@@ -232,6 +262,17 @@ function TaskCard({
             Skip
           </button>
         )}
+        {task.status === "completed" && task.achievement_intake_state === "queued" &&
+          task.achievement_source_key && (
+            <IntakeEvaluation sourceKey={task.achievement_source_key} />
+          )}
+        {task.status === "completed" && task.achievement_intake_state === "not_queued" &&
+          onRequestAchievement && (
+            <button type="button" className="view-btn" disabled={isPending}
+              onClick={() => onRequestAchievement(task.id)}>
+              Retry queueing
+            </button>
+          )}
         {task.status === "completed" && task.achievement_status === "skipped" && (
           <button
             className="view-btn"

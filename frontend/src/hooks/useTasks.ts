@@ -113,7 +113,7 @@ export function useTasks(
     reviewCount: tasks.filter((task) =>
       task.status === "awaiting_confirmation" ||
       task.status === "blocked" ||
-      (task.status === "completed" && task.achievement_status === "candidate") ||
+      (task.status === "completed" && task.achievement_intake_state === "not_queued") ||
       task.coach_status === "needs_confirmation"
     ).length,
     confirm: (id: string) =>
@@ -135,7 +135,7 @@ export function useTasks(
         id,
         "Requesting review…",
         () => requestAchievementReview(id),
-        "Achievement review requested",
+        "Achievement request queued for evaluation",
       ),
     skipAchievement: (id: string) =>
       runAction(id, "Skipping…", () => skipAchievement(id), "Achievement skipped"),

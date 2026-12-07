@@ -36,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .__version__ import __personal_version__, __version__
 from .achievement_bridge import AchievementBridge
-from .attention import build_attention_overview
+from .attention import achievement_intake_state, build_attention_overview
 from .claude_code import (
     SESSION_ID_PREFIX as CC_PREFIX,
 )
@@ -1168,31 +1168,44 @@ def api_tasks(status: str | None = None):
     if status is not None and status not in allowed:
         return JSONResponse({"error": "Invalid task status"}, status_code=400)
     tasks = _reviewable_tasks(_get_task_store().list(status))
-    return _enrich_tasks_from_session_store(tasks)
+    tasks = _enrich_tasks_from_session_store(tasks)
+    _, intake_keys = _intake_snapshot(tasks)
+    now = datetime.now(UTC)
+    return [
+        {**task, "achievement_intake_state": achievement_intake_state(task, intake_keys, now)}
+        for task in tasks
+    ]
+
+
+def _intake_snapshot(tasks: list[dict]) -> tuple[set[str], set[str] | None]:
+    pending_keys = {
+        str(task["achievement_source_key"])
+        for task in tasks
+        if task.get("achievement_status") == "pending_intake" and task.get("achievement_source_key")
+    }
+    if not pending_keys:
+        return pending_keys, set()
+    try:
+        return pending_keys, _get_achievement_bridge().intake_request_keys()
+    except OSError as exc:
+        logger.warning("Could not read achievement intake outbox: %s", exc)
+        return pending_keys, None
 
 
 @app.get("/api/attention", response_model=AttentionOverviewResponse)
 def api_attention():
     """Return a privacy-safe aggregate of work that can advance now."""
     tasks = _reviewable_tasks(_get_task_store().list())
-    pending_keys = {
-        str(task["achievement_source_key"])
-        for task in tasks
-        if task.get("achievement_status") == "pending_intake" and task.get("achievement_source_key")
-    }
-    try:
-        queued_intake = _get_achievement_bridge().queued_intake_count(pending_keys)
-    except OSError as exc:
-        logger.warning("Could not read achievement intake outbox: %s", exc)
-        queued_intake = 0
+    pending_keys, intake_keys = _intake_snapshot(tasks)
     return build_attention_overview(
         tasks=tasks,
+        intake_keys=intake_keys,
         processes=_current_processes(),
         skill_feedback=get_skill_feedback_overview(),
         obsidian=get_obsidian_attention(
             _read_dashboard_config(),
             tasks=tasks,
-            queued_intake=queued_intake,
+            queued_intake=len(pending_keys & (intake_keys or set())),
         ),
     )
 
@@ -1413,6 +1426,9 @@ def api_task_achievement_request(task_id: str):
             return JSONResponse({"error": "Task not found"}, status_code=404)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
+        except OSError:
+            logger.warning("Could not queue achievement intake request", exc_info=True)
+            return JSONResponse({"error": "Could not queue intake request"}, status_code=503)
     return task
 
 

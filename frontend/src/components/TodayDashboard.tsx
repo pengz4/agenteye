@@ -85,6 +85,11 @@ export default function TodayDashboard({
           <p>All clear — no Agent, task, skill, or sync item needs action.</p>
         </div>
       )}
+      <div>
+        <button type="button" className="view-btn" onClick={() => onOpenTarget("#tasks?queue=achievement")}>
+          View Achievement queue
+        </button>
+      </div>
     </section>
   );
 }

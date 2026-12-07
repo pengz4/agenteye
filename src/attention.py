@@ -1,7 +1,11 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from .constants import TASK_SYNC_INTERVAL
+
+IntakeState = Literal["queued", "waiting_to_queue", "not_queued", "unavailable"]
 
 _ITEMS: dict[str, dict[str, str]] = {
     "waiting_agent": {
@@ -18,8 +22,8 @@ _ITEMS: dict[str, dict[str, str]] = {
     },
     "achievement_pending": {
         "severity": "attention",
-        "label": "Achievements ready for intake",
-        "detail": "Review candidate achievements and finish pending intake.",
+        "label": "Achievement requests not queued",
+        "detail": "Open the Achievement queue and retry queueing these requests.",
         "target": "#tasks?queue=achievement",
     },
     "coach_pending": {
@@ -52,13 +56,38 @@ def _safe_count(value: Any) -> int:
     return max(0, int(value))
 
 
-def _count_tasks(tasks: list[dict[str, Any]]) -> dict[str, int]:
+def achievement_intake_state(
+    task: dict[str, Any], intake_keys: set[str] | None, now: datetime
+) -> IntakeState | None:
+    if task.get("achievement_status") != "pending_intake":
+        return None
+    key = task.get("achievement_source_key")
+    if intake_keys is None or not key:
+        return "unavailable"
+    if key in intake_keys:
+        return "queued"
+    try:
+        updated = datetime.fromisoformat(str(task.get("updated_at") or ""))
+    except ValueError:
+        return "unavailable"
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=UTC)
+    if now - updated < timedelta(seconds=2 * TASK_SYNC_INTERVAL):
+        return "waiting_to_queue"
+    return "not_queued"
+
+
+def _count_tasks(
+    tasks: list[dict[str, Any]], intake_keys: set[str] | None, now: datetime
+) -> dict[str, int]:
     return {
         "task_reviews": sum(
             task.get("status") in {"awaiting_confirmation", "blocked"} for task in tasks
         ),
         "achievement_pending": sum(
-            task.get("achievement_status") in {"candidate", "pending_intake"} for task in tasks
+            task.get("status") == "completed"
+            and achievement_intake_state(task, intake_keys, now) == "not_queued"
+            for task in tasks
         ),
         "coach_pending": sum(task.get("coach_status") == "needs_confirmation" for task in tasks),
     }
@@ -83,8 +112,12 @@ def build_attention_overview(
     skill_feedback: dict[str, Any],
     obsidian: dict[str, Any],
     now: datetime | None = None,
+    intake_keys: set[str] | None = None,
 ) -> dict[str, Any]:
-    task_counts = _count_tasks(tasks)
+    generated_at = now or datetime.now(UTC)
+    if generated_at.tzinfo is None:
+        generated_at = generated_at.replace(tzinfo=UTC)
+    task_counts = _count_tasks(tasks, intake_keys, generated_at)
     git = obsidian.get("git", {}) if isinstance(obsidian.get("git", {}), dict) else {}
     counts = {
         "waiting_agents": sum(
@@ -111,10 +144,6 @@ def build_attention_overview(
         if (count := counts[count_name]) > 0
     ]
     items.sort(key=lambda item: (_SEVERITY_ORDER[item["severity"]], _KIND_ORDER[item["kind"]]))
-    generated_at = now or datetime.now(UTC)
-    if generated_at.tzinfo is None:
-        generated_at = generated_at.replace(tzinfo=UTC)
-
     return {
         "generated_at": generated_at.isoformat(),
         "total_actionable": sum(counts.values()),

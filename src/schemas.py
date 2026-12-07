@@ -208,6 +208,9 @@ class TaskResponse(BaseModel):
     merged_into: str | None = None
     achievement_status: str = "not_candidate"
     achievement_source_key: str | None = None
+    achievement_intake_state: (
+        Literal["queued", "waiting_to_queue", "not_queued", "unavailable"] | None
+    ) = None
     achievement_ref: str | None = None
     coach_status: str = "off"
     repository: str | None = None

@@ -538,6 +538,8 @@ class TaskStore:
                 return task
             if task["status"] != "completed":
                 raise ValueError("Achievement review requires a completed task")
+            if task["achievement_status"] == "pending_intake" and task["achievement_source_key"]:
+                return task
             connection.execute(
                 """
                 UPDATE tasks

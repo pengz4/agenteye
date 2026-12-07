@@ -29,6 +29,53 @@ const task = (overrides: Partial<AgentTask> = {}): AgentTask => ({
 
 
 describe("TaskList", () => {
+  it("offers a scoped Copilot prompt for queued intake, not retry or skip", () => {
+    render(
+      <TaskList
+        presetQueue="achievement"
+        tasks={[task({
+          status: "completed",
+          achievement_status: "pending_intake",
+          achievement_intake_state: "queued",
+        })]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+        onRequestAchievement={vi.fn()}
+        onSkipAchievement={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Queued — waiting for evaluation")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Evaluate in Copilot"));
+    const prompt = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Copilot intake prompt" });
+    expect(prompt.value).toContain('"task:task-1"');
+    expect(screen.queryByRole("button", { name: /retry|skip/i })).not.toBeInTheDocument();
+  });
+
+  it("offers to retry confirmed missing intake without claiming to evaluate it", () => {
+    const retry = vi.fn();
+    render(
+      <TaskList
+        presetQueue="achievement"
+        tasks={[task({
+          status: "completed",
+          achievement_status: "pending_intake",
+          achievement_intake_state: "not_queued",
+        })]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+        onRequestAchievement={retry}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry queueing" }));
+    expect(retry).toHaveBeenCalledWith("task-1");
+    expect(screen.queryByText("Evaluate in Copilot")).not.toBeInTheDocument();
+  });
   it("opens each Today queue without hiding completed achievement or coach work", () => {
     const tasks = [
       task({ id: "pending", title: "Pending task", status: "awaiting_confirmation" }),

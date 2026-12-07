@@ -349,6 +349,7 @@ export interface AgentTask {
     | "linked"
     | "skipped";
   achievement_source_key: string | null;
+  achievement_intake_state?: "queued" | "waiting_to_queue" | "not_queued" | "unavailable" | null;
   achievement_ref: string | null;
   coach_status:
     | "off"

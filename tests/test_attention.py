@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from src.attention import build_attention_overview
@@ -33,11 +33,20 @@ def _overview(**overrides):
     return build_attention_overview(**values)
 
 
+def _pending(**overrides):
+    task = _task(
+        achievement_status="pending_intake",
+        achievement_source_key="task:abc",
+        updated_at="2026-12-02T23:00:00+00:00",
+    )
+    return {**task, **overrides}
+
+
 def test_attention_aggregates_counts_and_fixed_deep_links():
     result = _overview(
         tasks=[
             _task(status="awaiting_confirmation"),
-            _task(id="task-2", achievement_status="pending_intake"),
+            _pending(id="task-2"),
             _task(id="task-3", coach_status="needs_confirmation"),
         ],
         processes={
@@ -46,6 +55,7 @@ def test_attention_aggregates_counts_and_fixed_deep_links():
         },
         skill_feedback={"pending_count": 1, "recent_issues": [{"summary": "PRIVATE"}]},
         obsidian={"git": {"dirty_count": 4, "path": "/private/vault"}},
+        intake_keys=set(),
     )
 
     assert result["generated_at"] == "2026-12-03T00:00:00+00:00"
@@ -80,18 +90,24 @@ def test_attention_counts_blocked_and_awaiting_tasks_but_not_completed_review():
     assert result["counts"]["task_reviews"] == 2
 
 
-def test_attention_counts_only_pending_achievement_states():
+def test_attention_counts_only_confirmed_missing_intake_after_sync_grace():
     result = _overview(
         tasks=[
             _task(achievement_status="candidate"),
-            _task(id="task-2", achievement_status="pending_intake"),
+            _pending(),
+            _pending(id="queued", achievement_source_key="task:aaa"),
+            _pending(id="fresh", updated_at="2026-12-02T23:59:30+00:00"),
+            _pending(id="reopened", status="active"),
             _task(id="task-3", achievement_status="linked"),
             _task(id="task-4", achievement_status="skipped"),
             _task(id="task-5", achievement_status="not_candidate"),
-        ]
+        ],
+        intake_keys={"task:aaa"},
     )
 
-    assert result["counts"]["achievement_pending"] == 2
+    assert result["counts"]["achievement_pending"] == 1
+    assert result["total_actionable"] == 1
+    assert "task:abc" not in json.dumps(result)
 
 
 def test_attention_marks_waiting_agent_urgent_and_omits_zero_count_items():
@@ -138,11 +154,12 @@ def test_attention_sorting_is_stable_across_input_order():
         "processes": {"b": {"state": "waiting"}, "a": {"state": "waiting"}},
         "tasks": [
             _task(id="coach", coach_status="needs_confirmation"),
-            _task(id="achievement", achievement_status="candidate"),
+            _pending(id="achievement"),
             _task(id="review", status="blocked"),
         ],
         "skill_feedback": {"pending_count": 1},
         "obsidian": {"git": {"dirty_count": 1}},
+        "intake_keys": set(),
     }
 
     first = _overview(**inputs)
@@ -151,6 +168,7 @@ def test_attention_sorting_is_stable_across_input_order():
         tasks=list(reversed(inputs["tasks"])),
         skill_feedback=inputs["skill_feedback"],
         obsidian=inputs["obsidian"],
+        intake_keys=inputs["intake_keys"],
     )
 
     expected = [
@@ -264,9 +282,9 @@ def test_attention_endpoint_survives_copilot_process_source_failure(client):
 
 def test_attention_endpoint_survives_unreadable_achievement_outbox(client):
     store = MagicMock()
-    store.list.return_value = [_task(achievement_status="pending_intake")]
+    store.list.return_value = [_pending()]
     bridge = MagicMock()
-    bridge.queued_intake_count.side_effect = OSError("unreadable outbox")
+    bridge.intake_request_keys.side_effect = OSError("unreadable outbox")
 
     with (
         patch("src.dashboard_api._get_task_store", return_value=store),
@@ -285,7 +303,40 @@ def test_attention_endpoint_survives_unreadable_achievement_outbox(client):
         response = client.get("/api/attention")
 
     assert response.status_code == 200
-    assert response.json()["counts"]["achievement_pending"] == 1
+    assert response.json()["counts"]["achievement_pending"] == 0
+
+
+def test_queued_intake_is_visible_in_tasks_but_not_actionable_in_today(client):
+    store = MagicMock()
+    store.list.return_value = [
+        _pending(
+            **{
+                "source": "copilot",
+                "start_date": "2026-12-02",
+                "last_activity_date": "2026-12-02",
+                "last_turn_index": 0,
+                "created_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
+            }
+        )
+    ]
+    with (
+        patch("src.dashboard_api._get_task_store", return_value=store),
+        patch("src.dashboard_api._reviewable_tasks", side_effect=lambda tasks: tasks),
+        patch(
+            "src.dashboard_api._enrich_tasks_from_session_store", side_effect=lambda tasks: tasks
+        ),
+        patch("src.dashboard_api._get_achievement_bridge") as bridge,
+        patch("src.dashboard_api._current_processes", return_value={}),
+        patch("src.dashboard_api.get_skill_feedback_overview", return_value={}),
+        patch("src.dashboard_api.get_obsidian_attention", return_value={}),
+    ):
+        bridge.return_value.intake_request_keys.return_value = {"task:abc"}
+        tasks = client.get("/api/tasks")
+        attention = client.get("/api/attention")
+
+    assert tasks.json()[0]["achievement_intake_state"] == "queued"
+    assert attention.json()["total_actionable"] == 0
+    assert "task:abc" not in attention.text
 
 
 def test_refreshing_obsidian_summary_keeps_last_cached_dirty_count():
