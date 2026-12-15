@@ -1,16 +1,24 @@
 import { useAppDispatch, useAppState, type Tab } from "../state";
+import type { AttentionOverview } from "../types";
 import RuntimeOverview from "./RuntimeOverview";
 
 interface WorkspaceSidebarProps {
   activeCount: number;
   previousCount: number;
   taskCount: number;
+  attention: AttentionOverview | null;
 }
 
 const NAV_GROUPS: {
   label: string;
   items: { key: Tab; label: string; icon: string; title: string }[];
 }[] = [
+  {
+    label: "Overview",
+    items: [
+      { key: "today", label: "Today", icon: "☀", title: "Next useful action" },
+    ],
+  },
   {
     label: "Sessions",
     items: [
@@ -40,18 +48,25 @@ export default function WorkspaceSidebar({
   activeCount,
   previousCount,
   taskCount,
+  attention,
 }: WorkspaceSidebarProps) {
   const { currentTab } = useAppState();
   const dispatch = useAppDispatch();
   const counts: Partial<Record<Tab, number>> = {
+    today: attention?.total_actionable,
     active: activeCount,
     previous: previousCount,
-    tasks: taskCount,
+    tasks: currentTab === "tasks"
+      ? taskCount
+      : attention?.counts?.task_reviews ?? taskCount,
+    skills: attention?.counts?.skill_reviews,
+    obsidian: attention?.counts?.obsidian_dirty,
   };
 
   const switchTab = (tab: Tab) => {
     dispatch({ type: "SET_TAB", tab });
     history.replaceState(null, "", `#${tab}`);
+    window.dispatchEvent(new Event("agenteye:navigate"));
   };
 
   return (

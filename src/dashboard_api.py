@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -27,6 +28,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .__version__ import __personal_version__, __version__
 from .achievement_bridge import AchievementBridge
+from .attention import achievement_intake_state, build_attention_overview
 from .claude_code import (
     SESSION_ID_PREFIX as CC_PREFIX,
 )
@@ -52,6 +55,8 @@ from .constants import (
     ACHIEVEMENT_LEDGER_PATH,
     AI_COACH_OUTBOX,
     DASHBOARD_CONFIG_PATH,
+    DASHBOARD_SESSION_LIMIT,
+    DASHBOARD_SESSION_WINDOW_MS,
     DEFAULT_PLAN_FILES,
     PYPI_FETCH_TIMEOUT,
     PYPI_PACKAGE_URL,
@@ -71,7 +76,7 @@ from .grouping import get_group_name
 from .memory_workbench import get_memory_overview
 from .models import EventData, ProcessInfo, VersionCache
 from .obsidian_sync import ObsidianSync, ObsidianSyncConfig, discover_obsidian_vault
-from .obsidian_workbench import get_obsidian_overview
+from .obsidian_workbench import get_obsidian_attention, get_obsidian_overview
 from .process_tracker import (
     focus_session_window,
     get_cached_running_sessions,
@@ -81,6 +86,7 @@ from .process_tracker import (
 )
 from .schemas import (
     ActionResponse,
+    AttentionOverviewResponse,
     AutostartStatusResponse,
     FileEntryResponse,
     MemoryOverviewResponse,
@@ -224,46 +230,136 @@ def _task_sync_loop() -> None:
             logger.exception("Background task synchronization failed")
 
 
-def _build_session_list() -> list[dict]:
+def _dashboard_session_visible(
+    session: dict[str, Any],
+    *,
+    running_ids: set[str],
+    cutoff: datetime,
+) -> bool:
+    session_id = str(session.get("id") or "")
+    if session_id in running_ids:
+        return True
+    try:
+        updated = datetime.fromisoformat(
+            str(session.get("updated_at") or "").replace("Z", "+00:00")
+        )
+    except (TypeError, ValueError):
+        return False
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=UTC)
+    return updated >= cutoff
+
+
+def _build_session_list(
+    scope: Literal["all", "dashboard"] = "all",
+    now: datetime | None = None,
+) -> list[dict]:
     """Build the session list (shared by /api/sessions and the sync loop)."""
     result: list[dict] = []
+    reference_time = now or datetime.now(UTC)
+    cutoff = reference_time - timedelta(milliseconds=DASHBOARD_SESSION_WINDOW_MS)
+    copilot_running = get_running_sessions()
+    try:
+        claude_running = get_running_claude_sessions()
+    except Exception:
+        logger.exception("Error loading running Claude Code sessions")
+        claude_running = {}
+    try:
+        scout_running = get_running_scout_sessions()
+    except Exception:
+        logger.exception("Error loading running Scout sessions")
+        scout_running = {}
+    running_ids = {
+        *copilot_running.keys(),
+        *claude_running.keys(),
+        *scout_running.keys(),
+    }
 
     try:
         db = get_db()
         try:
-            rows = db.execute(_SESSIONS_QUERY).fetchall()
+            if scope == "dashboard":
+                placeholders = ",".join("?" for _ in running_ids)
+                running_clause = f" OR s.id IN ({placeholders})" if running_ids else ""
+                running_order = (
+                    f"CASE WHEN s.id IN ({placeholders}) THEN 0 ELSE 1 END, " if running_ids else ""
+                )
+                query = _SESSIONS_QUERY.replace(
+                    "    ORDER BY s.updated_at DESC",
+                    "    WHERE s.updated_at >= ?"
+                    + running_clause
+                    + f"\n    ORDER BY {running_order}s.updated_at DESC"
+                    + "\n    LIMIT ?",
+                )
+                params = [
+                    cutoff.isoformat(),
+                    *sorted(running_ids),
+                    *sorted(running_ids),
+                    DASHBOARD_SESSION_LIMIT,
+                ]
+                rows = db.execute(query, params).fetchall()
+            else:
+                rows = db.execute(_SESSIONS_QUERY).fetchall()
         finally:
             db.close()
 
-        running = get_running_sessions()
         for r in rows:
             s = dict(r)
             s["source"] = "copilot"
-            proc = running.get(s["id"])
+            proc = copilot_running.get(s["id"])
             evt = get_session_event_data(s["id"], is_running=proc is not None)
             result.append(_enrich_session(s, proc, evt))
     except FileNotFoundError:
         logger.debug("Copilot session store not found, falling back to events.jsonl")
-        result.extend(_sessions_from_events())
+        result.extend(
+            _sessions_from_events(
+                running=copilot_running,
+                scope=scope,
+                cutoff=cutoff,
+            )
+        )
 
     try:
-        claude_running = get_running_claude_sessions()
-        claude_sessions = get_claude_sessions(running=claude_running)
+        claude_sessions = get_claude_sessions(
+            running=claude_running,
+            updated_since=cutoff if scope == "dashboard" else None,
+            limit=DASHBOARD_SESSION_LIMIT if scope == "dashboard" else None,
+        )
         result.extend(claude_sessions)
     except Exception:
         logger.exception("Error loading Claude Code sessions")
 
     try:
-        scout_running = get_running_scout_sessions()
-        scout_sessions = get_scout_sessions(running=scout_running)
+        scout_sessions = get_scout_sessions(
+            running=scout_running,
+            updated_since=cutoff if scope == "dashboard" else None,
+            limit=DASHBOARD_SESSION_LIMIT if scope == "dashboard" else None,
+        )
         result.extend(scout_sessions)
     except Exception:
         logger.exception("Error loading Scout sessions")
 
+    result = [session for session in result if not _is_internal_copilot_session(session)]
     visible_ids = {str(s.get("id")) for s in result if isinstance(s.get("id"), str)}
     hidden_ids = _get_hidden_session_ids(visible_ids=visible_ids)
     if hidden_ids:
         result = [s for s in result if s.get("id") not in hidden_ids]
+
+    if scope == "dashboard":
+        result = [
+            session
+            for session in result
+            if _dashboard_session_visible(
+                session,
+                running_ids=running_ids,
+                cutoff=cutoff,
+            )
+        ]
+        running_result = [session for session in result if session.get("id") in running_ids]
+        recent_result = [session for session in result if session.get("id") not in running_ids]
+        running_result.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
+        recent_result.sort(key=lambda session: str(session.get("updated_at") or ""), reverse=True)
+        return (running_result + recent_result)[:DASHBOARD_SESSION_LIMIT]
 
     result.sort(key=lambda s: s.get("updated_at", ""), reverse=True)
     return result
@@ -631,7 +727,12 @@ def _enrich_session(s: dict, proc: ProcessInfo | None, evt: EventData) -> dict:
     return s
 
 
-def _sessions_from_events() -> list[dict]:
+def _sessions_from_events(
+    *,
+    running: dict[str, ProcessInfo] | None = None,
+    scope: Literal["all", "dashboard"] = "all",
+    cutoff: datetime | None = None,
+) -> list[dict]:
     """Build Copilot session list from events.jsonl when session-store.db is absent.
 
     Scans ``~/.copilot/session-state/*/events.jsonl`` to extract session
@@ -641,7 +742,7 @@ def _sessions_from_events() -> list[dict]:
     if not os.path.isdir(SESSION_STATE_DIR):
         return []
 
-    running = get_running_sessions()
+    running = running if running is not None else get_running_sessions()
     sessions: list[dict] = []
 
     for entry in os.listdir(SESSION_STATE_DIR):
@@ -651,6 +752,13 @@ def _sessions_from_events() -> list[dict]:
             continue
 
         sid = entry
+        if scope == "dashboard" and cutoff is not None and sid not in running:
+            try:
+                modified_at = datetime.fromtimestamp(os.path.getmtime(events_file), tz=UTC)
+            except OSError:
+                continue
+            if modified_at < cutoff:
+                continue
         created_at = ""
         updated_at = ""
         cwd = ""
@@ -732,6 +840,11 @@ def _sessions_from_events() -> list[dict]:
 # ── API Routes ───────────────────────────────────────────────────────────────
 
 _TEMP_SESSION_RE = re.compile(r"^/tmp/tmp[a-z0-9]{8}$", re.IGNORECASE)
+_INTAKE_PROMPT_PREFIX = "请使用 achievement-intake 技能。仅评估 AgentEye 队列中 source_key 为 "
+
+
+def _intake_session_dir() -> Path:
+    return Path.home() / ".copilot" / "agenteye" / "intake-session"
 
 
 def _is_internal_copilot_session(item: dict) -> bool:
@@ -743,6 +856,13 @@ def _is_internal_copilot_session(item: dict) -> bool:
     turn_count = int(item.get("turn_count") or 0)
     title = str(item.get("title") or item.get("summary") or "").strip()
     no_repository = not item.get("repository") and not item.get("branch")
+    normalized_title = title.casefold()
+
+    if Path(cwd) == _intake_session_dir() or any(
+        str(item.get(field) or "").startswith(_INTAKE_PROMPT_PREFIX)
+        for field in ("first_msg", "title", "summary")
+    ):
+        return True
 
     if (
         _TEMP_SESSION_RE.fullmatch(cwd)
@@ -758,6 +878,19 @@ def _is_internal_copilot_session(item: dict) -> bool:
         and turn_count <= 1
         and no_repository
         and _short_lived_internal_session(item)
+    ):
+        return True
+
+    if (
+        cwd in {str(Path.home()), str(_intake_session_dir())}
+        and no_repository
+        and normalized_title.startswith(
+            (
+                "evaluate agenteye queue request",
+                "evaluate agenteye queued request",
+                "evaluate achievement intake request",
+            )
+        )
     ):
         return True
 
@@ -808,6 +941,8 @@ def _internal_session_metadata(tasks: list[dict]) -> dict[str, dict]:
         rows = db.execute(
             "SELECT s.id, s.cwd, s.repository, s.branch, s.summary, "
             "s.created_at, s.updated_at, "
+            "(SELECT substr(t.user_message, 1, 160) FROM turns t "
+            "WHERE t.session_id = s.id AND t.turn_index = 0 LIMIT 1) AS first_msg, "
             "(SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_count "
             f"FROM sessions s WHERE s.id IN ({placeholders})",
             session_ids,
@@ -847,7 +982,7 @@ def _reconcile_tasks(sessions: list[dict] | None = None) -> list[dict]:
     """Map active CLI sessions to durable tasks and transition idle sessions."""
     store = _get_task_store()
     if sessions is None:
-        sessions = _build_session_list()
+        sessions = _build_session_list(scope="dashboard")
     by_session = {str(session["id"]): session for session in sessions}
     reconciled: list[dict] = []
 
@@ -945,16 +1080,51 @@ def _reconcile_achievement_handoff() -> tuple[int, int]:
     linked_count = 0
     coach_count = 0
     mode = _coach_mode()
+    reviewable_tasks = _reviewable_tasks(store.list())
 
     with _task_sync_lock:
-        for task in _reviewable_tasks(store.list()):
+        for task in reviewable_tasks:
             source_key = task.get("achievement_source_key")
             if not source_key:
                 continue
             refs = links.get(str(source_key), [])
-            if refs and task["achievement_status"] != "linked":
-                task = store.mark_achievement_linked(task["id"], achievement_ref=refs[0])
-                linked_count += 1
+            if refs:
+                if task["achievement_status"] != "linked":
+                    task = store.mark_achievement_linked(task["id"], achievement_ref=refs[0])
+                    linked_count += 1
+                for duplicate in _matching_achievement_duplicates(task, reviewable_tasks):
+                    store.merge_achievement_duplicate(
+                        duplicate["id"],
+                        target_id=task["id"],
+                        achievement_status="linked",
+                        achievement_ref=refs[0],
+                    )
+                receipt = bridge.intake_result_path(task["id"])
+                if receipt is not None:
+                    try:
+                        if receipt.read_text(encoding="utf-8").strip() == "recorded":
+                            receipt.unlink()
+                    except FileNotFoundError:
+                        pass
+            if task["status"] == "completed" and task["achievement_status"] == "pending_intake":
+                receipt = bridge.intake_result_path(task["id"])
+                if receipt is not None:
+                    try:
+                        if receipt.read_text(encoding="utf-8").strip() == "not_recorded":
+                            task = store.skip_achievement(task["id"])
+                            for duplicate in _matching_achievement_duplicates(
+                                task, reviewable_tasks
+                            ):
+                                store.merge_achievement_duplicate(
+                                    duplicate["id"],
+                                    target_id=task["id"],
+                                    achievement_status="skipped",
+                                )
+                            receipt.unlink(missing_ok=True)
+                    except FileNotFoundError:
+                        pass
+                    except (OSError, UnicodeError):
+                        logger.debug("Could not reconcile intake result", exc_info=True)
             if task["status"] == "completed" and task["achievement_status"] == "candidate":
                 task = store.request_achievement_review(task["id"])
             if (
@@ -999,10 +1169,30 @@ def _reconcile_achievement_handoff() -> tuple[int, int]:
     return linked_count, coach_count
 
 
+def _matching_achievement_duplicates(
+    task: dict[str, Any], tasks: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    summary = " ".join(str(task.get("summary") or task.get("title") or "").split()).casefold()
+    if not summary:
+        return []
+    return [
+        candidate
+        for candidate in tasks
+        if candidate["id"] != task["id"]
+        and candidate.get("session_id") == task.get("session_id")
+        and candidate.get("status") == "completed"
+        and candidate.get("achievement_status") in {"candidate", "pending_intake"}
+        and " ".join(
+            str(candidate.get("summary") or candidate.get("title") or "").split()
+        ).casefold()
+        == summary
+    ]
+
+
 @app.get("/api/sessions", response_model=list[SessionResponse])
-def api_sessions():
+def api_sessions(scope: Literal["all", "dashboard"] = "all"):
     """List all sessions with enriched metadata."""
-    return _build_session_list()
+    return _build_session_list(scope=scope)
 
 
 def _recent_session_ids(active_ids: set[str] | None = None) -> set[str]:
@@ -1012,8 +1202,28 @@ def _recent_session_ids(active_ids: set[str] | None = None) -> set[str]:
     try:
         db = get_db()
         try:
-            rows = db.execute("SELECT id, updated_at FROM sessions").fetchall()
-            updates.update({str(row["id"]): str(row["updated_at"] or "") for row in rows})
+            try:
+                rows = db.execute(
+                    "SELECT s.id, s.cwd, s.repository, s.branch, s.summary, "
+                    "s.created_at, s.updated_at, "
+                    "(SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_count "
+                    "FROM sessions s"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                try:
+                    rows = db.execute(
+                        "SELECT id, cwd, repository, branch, summary, created_at, updated_at "
+                        "FROM sessions"
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = db.execute("SELECT id, updated_at FROM sessions").fetchall()
+            updates.update(
+                {
+                    str(row["id"]): str(row["updated_at"] or "")
+                    for row in rows
+                    if not _is_internal_copilot_session({**dict(row), "source": "copilot"})
+                }
+            )
         finally:
             db.close()
     except FileNotFoundError:
@@ -1062,7 +1272,46 @@ def api_tasks(status: str | None = None):
     if status is not None and status not in allowed:
         return JSONResponse({"error": "Invalid task status"}, status_code=400)
     tasks = _reviewable_tasks(_get_task_store().list(status))
-    return _enrich_tasks_from_session_store(tasks)
+    tasks = _enrich_tasks_from_session_store(tasks)
+    _, intake_keys = _intake_snapshot(tasks)
+    now = datetime.now(UTC)
+    return [
+        {**task, "achievement_intake_state": achievement_intake_state(task, intake_keys, now)}
+        for task in tasks
+    ]
+
+
+def _intake_snapshot(tasks: list[dict]) -> tuple[set[str], set[str] | None]:
+    pending_keys = {
+        str(task["achievement_source_key"])
+        for task in tasks
+        if task.get("achievement_status") == "pending_intake" and task.get("achievement_source_key")
+    }
+    if not pending_keys:
+        return pending_keys, set()
+    try:
+        return pending_keys, _get_achievement_bridge().intake_request_keys()
+    except OSError as exc:
+        logger.warning("Could not read achievement intake outbox: %s", exc)
+        return pending_keys, None
+
+
+@app.get("/api/attention", response_model=AttentionOverviewResponse)
+def api_attention():
+    """Return a privacy-safe aggregate of work that can advance now."""
+    tasks = _reviewable_tasks(_get_task_store().list())
+    pending_keys, intake_keys = _intake_snapshot(tasks)
+    return build_attention_overview(
+        tasks=tasks,
+        intake_keys=intake_keys,
+        processes=_current_processes(),
+        skill_feedback=get_skill_feedback_overview(),
+        obsidian=get_obsidian_attention(
+            _read_dashboard_config(),
+            tasks=tasks,
+            queued_intake=len(pending_keys & (intake_keys or set())),
+        ),
+    )
 
 
 @app.get("/api/control-plane")
@@ -1141,7 +1390,7 @@ def api_acknowledge_skill_feedback(fingerprint: str):
 @app.post("/api/tasks/sync", response_model=TaskSyncResponse)
 def api_tasks_sync():
     """Reconcile current sessions and publish changed tasks."""
-    sessions = _build_session_list()
+    sessions = _build_session_list(scope="dashboard")
     with _task_sync_lock:
         reconciled = _reconcile_tasks(sessions)
         obsidian_synced, obsidian_status = _sync_tasks_to_obsidian()
@@ -1281,6 +1530,9 @@ def api_task_achievement_request(task_id: str):
             return JSONResponse({"error": "Task not found"}, status_code=404)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
+        except OSError:
+            logger.warning("Could not queue achievement intake request", exc_info=True)
+            return JSONResponse({"error": "Could not queue intake request"}, status_code=503)
     return task
 
 
@@ -1292,6 +1544,122 @@ def api_task_achievement_skip(task_id: str):
         return JSONResponse({"error": "Task not found"}, status_code=404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+def _launch_intake_console(executable: str, prompt: str) -> None:
+    args = [executable, "--allow-all", "--interactive", prompt]
+    cwd = _intake_session_dir()
+    cwd.mkdir(parents=True, exist_ok=True)
+    options: dict[str, Any] = {"cwd": cwd}
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if sys.platform == "win32":
+        options["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+    elif sys.platform == "linux" and distro:
+        tmux = shutil.which("tmux")
+        if not tmux:
+            raise OSError("tmux is required for the WSL intake console")
+        argument_list = subprocess.list2cmdline(
+            [
+                "--distribution",
+                distro,
+                "--cd",
+                str(cwd),
+                "--exec",
+                tmux,
+                "-L",
+                "agenteye-intake",
+                "-f",
+                "/dev/null",
+                "new-session",
+                "--",
+                "/bin/sh",
+                "-c",
+                'tmux -L agenteye-intake set-option destroy-unattached on && exec "$@"',
+                "agenteye-intake",
+                *args,
+            ]
+        )
+        env = os.environ.copy()
+        env["AGENTEYE_WSL_ARGS"] = argument_list
+        env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "AGENTEYE_WSL_ARGS/w"]))
+        try:
+            subprocess.run(
+                [
+                    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    r"Start-Process -ErrorAction Stop -FilePath C:\Windows\System32\wsl.exe "
+                    "-ArgumentList $env:AGENTEYE_WSL_ARGS",
+                ],
+                env=env,
+                check=True,
+                timeout=10,
+                capture_output=True,
+            )
+        except subprocess.SubprocessError as exc:
+            raise OSError("Windows could not launch WSL") from exc
+        return
+    else:
+        raise OSError("No supported interactive console")
+
+    process = subprocess.Popen(args, **options)
+    threading.Thread(target=process.wait, daemon=True).start()
+
+
+@app.post("/api/task/{task_id}/achievement/evaluate", status_code=202)
+def api_task_achievement_evaluate(task_id: str):
+    store = _get_task_store()
+    task = store.get(task_id)
+    if task is None:
+        return JSONResponse({"error": "Task not found"}, status_code=404)
+    key = task.get("achievement_source_key")
+    if (
+        task["status"] != "completed"
+        or task["achievement_status"] not in {"candidate", "pending_intake"}
+        or not isinstance(key, str)
+        or key != f"task:{task_id}"
+        or not re.fullmatch(r"task:[0-9a-f-]+", key)
+    ):
+        return JSONResponse({"error": "Task is not ready for evaluation"}, status_code=409)
+    try:
+        bridge = _get_achievement_bridge()
+        if key in bridge.find_links():
+            return JSONResponse({"error": "Achievement is already recorded"}, status_code=409)
+        if task["achievement_status"] == "candidate":
+            task = store.request_achievement_review(task_id)
+            bridge.enqueue_intake(task)
+        if key not in bridge.intake_request_keys():
+            return JSONResponse({"error": "Intake request is not queued"}, status_code=409)
+        executable = shutil.which("copilot")
+        if not executable:
+            raise OSError("Copilot CLI not found")
+        result_path = bridge.intake_result_path(task_id)
+        assert result_path is not None
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt = (
+            f"{_INTAKE_PROMPT_PREFIX}{key} 的请求。"
+            f"请从 {json.dumps(str(bridge.intake_outbox), ensure_ascii=False)} 读取指定请求。"
+            "收录前请核实证据并检查成果账本是否已有对应记录。不要处理其他请求。"
+            "评估完成后请选择符合事实的状态: recorded | not_recorded | review_needed。"
+            "请在以下回执文件中只写所选状态名称: "
+            f"{json.dumps(str(result_path), ensure_ascii=False)}。"
+            "recorded 仅在账本收录成功后使用。review_needed 用于证据不足、评估中断或需用户确认。"
+            "not_recorded 用于评估完成且明确不应收录。不要猜测状态。"
+            "若状态为 recorded 必须同时更新 ACHIEVEMENT_LOG、对应日期的 Obsidian Daily "
+            "和 Achievements Index。其他状态不要写入这些文件。"
+            "对应日期必须取自队列请求的 completed_at。若 completed_at 缺失则使用 started。"
+            "不要使用评估当天的日期。也不要只更新 Index 而跳过对应 Daily note。"
+            "请用中文回复。需要我确认的事项和最终评估结果也请用中文说明。"
+        )
+        _launch_intake_console(executable, prompt)
+    except OSError:
+        logger.debug("Could not open interactive achievement evaluation", exc_info=True)
+        return JSONResponse(
+            {"error": "Could not open a Copilot terminal."},
+            status_code=503,
+        )
+    return {"success": True}
 
 
 @app.post("/api/task/{task_id}/coach/request", response_model=TaskResponse)
@@ -1317,6 +1685,28 @@ def api_task_coach_request(task_id: str):
             )
         _get_achievement_bridge().apply_coach_policy(task, "auto")
         return store.set_coach_status(task_id, "pending")
+
+
+@app.post("/api/task/{task_id}/coach/skip", response_model=TaskResponse)
+def api_task_coach_skip(task_id: str):
+    with _task_sync_lock:
+        store = _get_task_store()
+        task = store.get(task_id)
+        if task is None:
+            return JSONResponse({"error": "Task not found"}, status_code=404)
+        if task["achievement_status"] != "linked":
+            return JSONResponse(
+                {"error": "Coach confirmation requires a linked achievement"},
+                status_code=409,
+            )
+        if task["coach_status"] in {"pending", "generated", "skipped"}:
+            return task
+        if task["coach_status"] != "needs_confirmation":
+            return JSONResponse(
+                {"error": "Coach practice is not awaiting confirmation"},
+                status_code=409,
+            )
+        return store.set_coach_status(task_id, "skipped")
 
 
 @app.get("/api/session/{session_id:path}/plan", response_model=PlanResponse)
@@ -1605,21 +1995,25 @@ def api_files():
     return [dict(r) for r in rows]
 
 
+def _current_processes() -> dict[str, dict[str, Any]]:
+    try:
+        copilot = get_running_sessions()
+    except OSError as exc:
+        logger.debug("Error loading Copilot processes: %s", exc)
+        copilot = {}
+    result = {sid: asdict(info) for sid, info in copilot.items()}
+    for loader in (get_running_claude_sessions, get_running_scout_sessions):
+        try:
+            result.update({sid: asdict(info) for sid, info in loader().items()})
+        except Exception as exc:
+            logger.debug("Error loading process source: %s", exc)
+    return result
+
+
 @app.get("/api/processes", response_model=dict[str, ProcessResponse])
 def api_processes():
     """Return currently running copilot, Claude, and Scout sessions mapped by session ID."""
-    result = {sid: asdict(info) for sid, info in get_running_sessions().items()}
-    try:
-        claude = get_running_claude_sessions()
-        result.update({sid: asdict(info) for sid, info in claude.items()})
-    except Exception as e:
-        logger.debug("Error getting Claude processes: %s", e)
-    try:
-        scout = get_running_scout_sessions()
-        result.update({sid: asdict(info) for sid, info in scout.items()})
-    except Exception as e:
-        logger.debug("Error getting Scout processes: %s", e)
-    return result
+    return _current_processes()
 
 
 @app.post("/api/kill/{session_id:path}", response_model=ActionResponse)

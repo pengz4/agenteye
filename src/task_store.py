@@ -538,6 +538,8 @@ class TaskStore:
                 return task
             if task["status"] != "completed":
                 raise ValueError("Achievement review requires a completed task")
+            if task["achievement_status"] == "pending_intake" and task["achievement_source_key"]:
+                return task
             connection.execute(
                 """
                 UPDATE tasks
@@ -568,6 +570,36 @@ class TaskStore:
                 (current.isoformat(), task_id),
             )
             return self._get_connection_task(connection, task_id)
+
+    def merge_achievement_duplicate(
+        self,
+        task_id: str,
+        *,
+        target_id: str,
+        achievement_status: str,
+        achievement_ref: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        if achievement_status not in {"linked", "skipped"}:
+            raise ValueError("Duplicate achievement status must be linked or skipped")
+        current = self._normalize_now(now)
+        with self._lock, self._connect() as connection:
+            task = self._get_connection_task(connection, task_id)
+            self._get_connection_task(connection, target_id)
+            connection.execute(
+                """
+                UPDATE tasks
+                SET status = 'merged', merged_into = ?,
+                    achievement_status = ?, achievement_ref = ?,
+                    coach_status = 'off', updated_at = ?, manual_override = 1
+                WHERE id = ?
+                """,
+                (target_id, achievement_status, achievement_ref, current.isoformat(), task_id),
+            )
+            merged = self._get_connection_task(connection, task_id)
+            if task["status"] != "merged" or task["achievement_status"] != achievement_status:
+                self._record_activity(connection, merged, current)
+            return merged
 
     def set_coach_status(
         self, task_id: str, status: str, now: datetime | None = None

@@ -46,17 +46,19 @@ class AchievementBridge:
 
     @staticmethod
     def _read_keys(path: Path) -> set[str]:
-        if not path.is_file():
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
             return set()
         keys: set[str] = set()
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in lines:
             if not line.strip():
                 continue
             try:
                 payload = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            source_key = payload.get("source_key")
+            source_key = payload.get("source_key") if isinstance(payload, dict) else None
             if isinstance(source_key, str):
                 keys.add(source_key)
         return keys
@@ -99,8 +101,17 @@ class AchievementBridge:
 
     def queued_intake_count(self, source_keys: set[str]) -> int:
         """Count current task requests present in the idempotent intake outbox."""
+        return len(source_keys & self.intake_request_keys())
+
+    def intake_request_keys(self) -> set[str]:
+        """Return the source keys durably queued for evaluation."""
         with self._lock:
-            return len(source_keys & self._read_keys(self.intake_outbox))
+            return self._read_keys(self.intake_outbox)
+
+    def intake_result_path(self, task_id: str) -> Path | None:
+        if not re.fullmatch(r"[0-9a-f-]+", task_id):
+            return None
+        return self.intake_outbox.with_name(self.intake_outbox.name + ".results") / f"{task_id}.txt"
 
     def apply_coach_policy(self, task: dict[str, Any], mode: str) -> str:
         """Return the next Coach state and optionally queue one downstream request."""

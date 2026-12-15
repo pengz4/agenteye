@@ -19,6 +19,7 @@ export {
   enableAutostart,
   disableAutostart,
   fetchTasks,
+  fetchAttention,
   syncTasks,
   confirmTask,
   reopenTask,
@@ -31,6 +32,8 @@ export {
   fetchSkillFeedbackOverview,
   acknowledgeSkillFeedback,
   requestAchievementReview,
+  evaluateAchievement,
   skipAchievement,
   requestCoachPractice,
+  skipCoachPractice,
 } from "./client";

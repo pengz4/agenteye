@@ -8,7 +8,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { AppProvider, useAppState, useAppDispatch } from "../state";
 import type { Tab } from "../state";
-import { useSessionCounts, useSessions, useTasks } from "../hooks";
+import { useAttention, useSessionCounts, useSessions, useTasks } from "../hooks";
 import { fetchServerInfo } from "../api";
 import { filterSessions, splitActivePrevious } from "../utils";
 import Header from "./Header";
@@ -23,17 +23,26 @@ import DisconnectOverlay from "./DisconnectOverlay";
 import Tooltip from "./Tooltip";
 import AutostartPopover from "./AutostartPopover";
 import { ToastContainer } from "./Toast";
-import TaskList from "./TaskList";
+import TaskList, {
+  parseTaskQueue,
+  taskStatusForQueue,
+  type TaskStatusFilter,
+} from "./TaskList";
 import MemoryWorkbench from "./MemoryWorkbench";
 import ObsidianWorkbench from "./ObsidianWorkbench";
 import SkillReviewWorkbench from "./SkillReviewWorkbench";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 import WorkspaceToolbar from "./WorkspaceToolbar";
+import TodayDashboard from "./TodayDashboard";
 
 /** Version injected at build time — falls back to "dev" during development. */
 const INITIAL_VERSION = "dev";
 
 const PAGE_META: Record<Tab, { title: string; description: string }> = {
+  today: {
+    title: "Today",
+    description: "The next useful action across Agents, reviews, skills, and sync.",
+  },
   active: {
     title: "Active sessions",
     description: "Follow live Agent work without losing the larger runtime context.",
@@ -80,7 +89,18 @@ function Dashboard() {
       currentTab === "timeline" ||
       currentTab === "files",
   });
-  const taskState = useTasks();
+  const taskState = useTasks({
+    enabled: currentTab === "tasks" || currentTab === "obsidian",
+    reconcileOnEnable: currentTab === "tasks",
+  });
+  const attention = useAttention();
+  const [taskQueue, setTaskQueue] = useState(parseTaskQueue);
+  const [taskStatusFilter, setTaskStatusFilter] = useState<TaskStatusFilter>(
+    () => taskStatusForQueue(parseTaskQueue()),
+  );
+  const [activeState, setActiveState] = useState<string | null>(() =>
+    new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("state"),
+  );
 
   // Fetch server PID on mount
   useEffect(() => {
@@ -92,6 +112,9 @@ function Dashboard() {
   // Derived data: filter → split active/previous
   const filtered = filterSessions(sessions, searchFilter);
   const { active, previous } = splitActivePrevious(filtered, processes);
+  const visibleActive = activeState
+    ? active.filter((session) => processes[session.id]?.state === activeState)
+    : active;
   const usesLightSessionCounts =
     currentTab !== "active" &&
     currentTab !== "previous" &&
@@ -127,6 +150,25 @@ function Dashboard() {
     (id: string, title: string) => setTimelineModal({ id, title }),
     [],
   );
+  const openAttentionTarget = useCallback((target: string) => {
+    history.replaceState(null, "", target);
+    window.dispatchEvent(new Event("agenteye:navigate"));
+  }, []);
+
+  useEffect(() => {
+    const navigate = () => {
+      const [tab] = window.location.hash.replace("#", "").split("?");
+      dispatch({ type: "SET_TAB", tab: tab as Tab });
+      const queue = parseTaskQueue();
+      setTaskQueue(queue);
+      setTaskStatusFilter(taskStatusForQueue(queue));
+      setActiveState(
+        new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("state"),
+      );
+    };
+    window.addEventListener("agenteye:navigate", navigate);
+    return () => window.removeEventListener("agenteye:navigate", navigate);
+  }, [dispatch]);
 
   return (
     <div className="app-shell">
@@ -134,6 +176,7 @@ function Dashboard() {
         activeCount={usesLightSessionCounts ? lightSessionCounts.active : active.length}
         previousCount={usesLightSessionCounts ? lightSessionCounts.previous : previous.length}
         taskCount={taskState.reviewCount}
+        attention={attention.overview}
       />
 
       <div className="workspace-main">
@@ -166,15 +209,29 @@ function Dashboard() {
             <WorkspaceToolbar />
           </div>
 
+          <div
+            className={`tab-panel ${currentTab === "today" ? "active" : ""}`}
+          >
+            {currentTab === "today" && (
+              <TodayDashboard
+                overview={attention.overview}
+                loading={attention.loading}
+                error={attention.error}
+                onOpenTarget={openAttentionTarget}
+                onRetry={() => void attention.refresh()}
+              />
+            )}
+          </div>
+
           {/* Active panel */}
           <div
             className={`tab-panel ${currentTab === "active" ? "active" : ""}`}
           >
           {currentView === "tile" ? (
-            <SessionGrid sessions={active} processes={processes} isActive />
+            <SessionGrid sessions={visibleActive} processes={processes} isActive />
           ) : (
             <SessionList
-              sessions={active}
+              sessions={visibleActive}
               processes={processes}
               isActive
               panelId="panel-active"
@@ -226,6 +283,9 @@ function Dashboard() {
           )}
           <TaskList
             tasks={taskState.tasks}
+            presetQueue={taskQueue}
+            statusFilter={taskStatusFilter}
+            onStatusFilterChange={setTaskStatusFilter}
             pendingActions={taskState.pendingActions}
             onConfirm={taskState.confirm}
             onReopen={taskState.reopen}
@@ -234,6 +294,7 @@ function Dashboard() {
             onRequestAchievement={taskState.requestAchievement}
             onSkipAchievement={taskState.skipAchievement}
             onRequestCoach={taskState.requestCoach}
+            onSkipCoach={taskState.skipCoach}
           />
           </div>
 

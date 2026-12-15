@@ -17,6 +17,7 @@ import {
   killSession,
   dismissSession,
   triggerUpdate,
+  fetchAttention,
 } from "../api/client";
 
 // Mock global fetch
@@ -42,11 +43,25 @@ describe("API client", () => {
   const T = "?token=test-token";
 
   describe("GET endpoints", () => {
+    it("fetchAttention calls the aggregate endpoint", async () => {
+      mockFetch.mockReturnValue(jsonResponse({ items: [], counts: {} }));
+      await fetchAttention();
+      expect(mockFetch).toHaveBeenCalledWith(`/api/attention${T}`);
+    });
+
     it("fetchSessions calls /api/sessions", async () => {
       mockFetch.mockReturnValue(jsonResponse([{ id: "abc" }]));
       const result = await fetchSessions();
       expect(mockFetch).toHaveBeenCalledWith(`/api/sessions${T}`);
       expect(result).toEqual([{ id: "abc" }]);
+    });
+
+    it("fetchSessions can request the dashboard scope", async () => {
+      mockFetch.mockReturnValue(jsonResponse([{ id: "abc" }]));
+      await fetchSessions({ scope: "dashboard" });
+      expect(mockFetch).toHaveBeenCalledWith(
+        `/api/sessions?scope=dashboard${T.replace("?", "&")}`,
+      );
     });
 
     it("fetchProcesses calls /api/processes", async () => {

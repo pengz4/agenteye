@@ -30,7 +30,238 @@ beforeEach(() => {
 
 import { useTheme } from "../hooks/useTheme";
 import { useTasks } from "../hooks/useTasks";
+import { useAttention } from "../hooks/useAttention";
 import * as Toast from "../components/Toast";
+
+const attentionOverview = {
+  generated_at: "2026-12-03T00:00:00+00:00",
+  total_actionable: 1,
+  items: [{
+    kind: "waiting_agent" as const,
+    severity: "urgent" as const,
+    count: 1,
+    label: "Agents waiting for input",
+    detail: "Return to a waiting agent.",
+    target: "#active?state=waiting",
+  }],
+  counts: {
+    waiting_agents: 1,
+    task_reviews: 0,
+    achievement_pending: 0,
+    coach_pending: 0,
+    skill_reviews: 0,
+    obsidian_dirty: 0,
+  },
+};
+
+describe("useAttention", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("fetches immediately when enabled", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(attentionOverview),
+    });
+
+    const { result } = renderHook(() => useAttention());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith("/api/attention?token=test-token");
+    expect(result.current.overview).toEqual(attentionOverview);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("refreshes every 30 seconds while visible", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(attentionOverview),
+    });
+    renderHook(() => useAttention());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const initialCalls = mockFetch.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(initialCalls);
+  });
+
+  it("pauses while hidden and catches up immediately when visible", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(attentionOverview),
+    });
+    const visibility = vi.mocked(
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible"),
+    );
+    renderHook(() => useAttention());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    visibility.mockReturnValue("hidden");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const hiddenCalls = mockFetch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mockFetch.mock.calls.length).toBe(hiddenCalls);
+
+    visibility.mockReturnValue("visible");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(hiddenCalls);
+  });
+
+  it("keeps the last successful overview and exposes refresh errors", async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve(attentionOverview),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        json: () => Promise.resolve({}),
+      });
+    const { result } = renderHook(() => useAttention());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.overview).toEqual(attentionOverview);
+
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    expect(result.current.overview).toEqual(attentionOverview);
+    expect(result.current.error).toBe("503 Service Unavailable");
+  });
+
+  it("does not fetch or start polling when disabled", async () => {
+    renderHook(() => useAttention({ enabled: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("useTasks polling", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("makes no fetch and starts no interval when disabled", async () => {
+    renderHook(() => useTasks({ enabled: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("reconciles session tasks immediately when opening Task Review", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({
+        tasks: [{ id: "new-task", status: "awaiting_confirmation" }],
+        reconciled: 1,
+        obsidian_synced: 0,
+        obsidian_status: "disabled",
+        achievement_linked: 0,
+        coach_staged: 0,
+      }),
+    });
+
+    const { result } = renderHook(() =>
+      useTasks({ enabled: true, reconcileOnEnable: true })
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/tasks/sync?token=test-token",
+      { method: "POST" },
+    );
+    expect(result.current.tasks[0].id).toBe("new-task");
+  });
+
+  it("fetches immediately and polls when enabled", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([]),
+    });
+    renderHook(() => useTasks());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(String(mockFetch.mock.calls[0][0])).toContain("/api/tasks?");
+    const initialCalls = mockFetch.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(initialCalls);
+  });
+
+  it("pauses while hidden and catches up when visible", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([]),
+    });
+    const visibility = vi.mocked(
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible"),
+    );
+    renderHook(() => useTasks());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    visibility.mockReturnValue("hidden");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    const hiddenCalls = mockFetch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(mockFetch.mock.calls.length).toBe(hiddenCalls);
+
+    visibility.mockReturnValue("visible");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(hiddenCalls);
+  });
+});
 
 describe("useTheme", () => {
   it("defaults to dark mode and default palette", () => {
@@ -75,6 +306,12 @@ describe("useTheme", () => {
           ok: true,
           status: 200,
           statusText: "OK",
+          json: () => Promise.resolve({ id: "task-1", status: "completed" }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          statusText: "OK",
           json: () => Promise.resolve([]),
         });
 
@@ -83,11 +320,14 @@ describe("useTheme", () => {
         first = result.current.confirm("task-1");
         void result.current.confirm("task-1");
       });
-      expect(result.current.pendingActions).toEqual({ "task-1": "Confirming…" });
+      expect(result.current.pendingActions).toEqual({ "task-1": "Completing task…" });
       const confirmCalls = mockFetch.mock.calls.filter(
         ([url]) => String(url).includes("/api/task/task-1/confirm"),
       );
       expect(confirmCalls).toHaveLength(1);
+      expect(mockFetch.mock.calls.filter(
+        ([url]) => String(url).includes("/api/task/task-1/achievement/request"),
+      )).toHaveLength(0);
 
       await act(async () => {
         releaseConfirm?.({
@@ -98,7 +338,79 @@ describe("useTheme", () => {
         });
         await first!;
       });
+      expect(mockFetch.mock.calls.filter(
+        ([url]) => String(url).includes("/api/task/task-1/achievement/request"),
+      )).toHaveLength(1);
       expect(result.current.pendingActions).toEqual({});
+    });
+
+    it("shows the completed candidate while Achievement Intake is still queueing", async () => {
+      const pendingTask: AgentTask = {
+        id: "task-1",
+        session_id: "session-1",
+        source: "copilot",
+        title: "Task",
+        summary: "Task",
+        status: "awaiting_confirmation",
+        cwd: "/project",
+        start_date: "2026-12-08",
+        last_activity_date: "2026-12-08",
+        last_turn_index: 0,
+        created_at: "2026-12-08T00:00:00Z",
+        updated_at: "2026-12-08T00:00:00Z",
+        completed_at: null,
+        obsidian_path: null,
+        merged_into: null,
+        achievement_status: "not_candidate",
+        achievement_source_key: null,
+        achievement_ref: null,
+        coach_status: "off",
+      };
+      const completedTask = {
+        ...pendingTask,
+        status: "completed" as const,
+        completed_at: "2026-12-08T01:00:00Z",
+        achievement_status: "candidate" as const,
+        achievement_source_key: "task:task-1",
+      };
+      let releaseQueue: ((value: unknown) => void) | undefined;
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve([pendingTask]),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve(completedTask),
+        })
+        .mockReturnValueOnce(new Promise((resolve) => {
+          releaseQueue = resolve;
+        }))
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve([]),
+        });
+
+      const { result } = renderHook(() => useTasks());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      void result.current.confirm("task-1");
+      await waitFor(() => {
+        expect(result.current.tasks[0]).toMatchObject({
+          id: "task-1",
+          status: "completed",
+          achievement_status: "candidate",
+        });
+      });
+
+      await act(async () => {
+        releaseQueue?.({
+          ok: true,
+          json: () => Promise.resolve({
+            ...completedTask,
+            achievement_status: "pending_intake",
+          }),
+        });
+      });
     });
 
     it("restores the task controls and reports the server failure detail", async () => {
@@ -448,7 +760,7 @@ describe("useNotifications", () => {
 // ── useSessions ──────────────────────────────────────────────────────────────
 
 import { useSessions } from "../hooks/useSessions";
-import type { ProcessMap, Session } from "../types";
+import type { AgentTask, ProcessMap, Session } from "../types";
 
 describe("useSessions", () => {
   beforeEach(() => {
@@ -484,7 +796,9 @@ describe("useSessions", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    expect(mockFetch).toHaveBeenCalledWith("/api/sessions?token=test-token");
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/sessions?scope=dashboard&token=test-token",
+    );
     expect(mockFetch).toHaveBeenCalledWith("/api/processes?token=test-token");
   });
 

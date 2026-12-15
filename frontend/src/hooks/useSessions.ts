@@ -36,7 +36,7 @@ export function useSessions(
   const fetchAll = async () => {
     try {
       const [sess, procs] = await Promise.all([
-        fetchSessions(),
+        fetchSessions({ scope: "dashboard" }),
         fetchProcesses(),
       ]);
       writeSessionCache(sess, procs);

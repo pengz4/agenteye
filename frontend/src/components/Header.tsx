@@ -12,6 +12,7 @@ import HamburgerMenu from "./HamburgerMenu";
 import ConfirmModal from "./ConfirmModal";
 
 const BREADCRUMB_LABELS = {
+  today: "Today",
   active: "Active sessions",
   previous: "Previous sessions",
   tasks: "Task Review",

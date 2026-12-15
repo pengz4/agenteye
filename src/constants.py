@@ -82,6 +82,12 @@ Copilot CLI sessions which don't spawn a standalone copilot.exe."""
 STALE_IDLE_SESSION_THRESHOLD = 5 * 24 * 60 * 60
 """Detached Unix/WSL idle sessions older than 5d are treated as leaked/orphaned."""
 
+DASHBOARD_SESSION_LIMIT = 200
+"""Maximum enriched session rows returned by the dashboard-scoped API."""
+
+DASHBOARD_SESSION_WINDOW_MS = 5 * 24 * 60 * 60 * 1_000
+"""Recent-session window used to bound normal dashboard polling."""
+
 # ── Subprocess timeouts (seconds) ────────────────────────────────────────────
 
 POWERSHELL_TIMEOUT = 30

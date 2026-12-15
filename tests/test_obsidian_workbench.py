@@ -1,8 +1,9 @@
 import json
 from datetime import UTC, datetime
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
-from src.obsidian_workbench import get_obsidian_overview
+from src.obsidian_workbench import get_obsidian_attention, get_obsidian_overview
 
 
 def _task(task_id, **overrides):
@@ -31,14 +32,11 @@ def test_obsidian_overview_aggregates_vault_git_daily_task_and_achievement_state
         encoding="utf-8",
     )
     (vault / "_Daily Notes").mkdir()
-    (vault / "_Daily Notes" / "2026-11-23.md").write_text(
-        "PRIVATE NOTE BODY", encoding="utf-8"
-    )
+    (vault / "_Daily Notes" / "2026-11-23.md").write_text("PRIVATE NOTE BODY", encoding="utf-8")
     (vault / "AgentEye" / "Tasks").mkdir(parents=True)
-    (vault / "AgentEye" / "Tasks" / "task-a.md").write_text(
-        "PRIVATE TASK BODY", encoding="utf-8"
-    )
+    (vault / "AgentEye" / "Tasks" / "task-a.md").write_text("PRIVATE TASK BODY", encoding="utf-8")
     (vault / "Achievements" / "Daily").mkdir(parents=True)
+    (vault / "Achievements" / "Achievements Index.md").touch()
     (vault / "Achievements" / "Daily" / "2026-11-23-achievement-work-summary.md").write_text(
         "PRIVATE ACHIEVEMENT BODY", encoding="utf-8"
     )
@@ -84,10 +82,60 @@ def test_obsidian_overview_aggregates_vault_git_daily_task_and_achievement_state
         "queued_intake": 0,
     }
     assert result["links"]["daily_note"].startswith("obsidian://open?")
-    assert result["links"]["achievements"].startswith("obsidian://open?")
+    url = urlsplit(result["links"]["achievements"])
+    assert url.scheme == "obsidian" and url.netloc == "open"
+    assert parse_qs(url.query)["file"] == ["Achievements/Achievements Index"]
     assert "Private/secret.md" not in serialized
     assert "PRIVATE NOTE BODY" not in serialized
     assert str(vault) not in serialized
+
+
+def test_obsidian_overview_omits_achievement_link_if_index_is_missing(tmp_path):
+    (tmp_path / ".obsidian").mkdir()
+    (tmp_path / "Achievements").mkdir()
+
+    result = get_obsidian_overview(
+        {"obsidian": {"enabled": True, "vault_path": str(tmp_path)}}, tasks=[]
+    )
+
+    assert "achievements" not in result["links"]
+
+
+def test_obsidian_attention_uses_only_cached_git_and_aggregate_state(tmp_path):
+    vault = tmp_path / "Private Vault"
+    (vault / ".obsidian").mkdir(parents=True)
+    cached = {
+        "branch": "main",
+        "dirty_count": 3,
+        "last_commit": "",
+        "last_commit_at": "",
+        "status": "refreshing",
+    }
+
+    with (
+        patch("src.obsidian_workbench._cached_git_summary", return_value=cached) as git_cached,
+        patch("src.obsidian_workbench._git_summary") as git_sync,
+        patch("src.obsidian_workbench._recent_notes") as recent_notes,
+    ):
+        result = get_obsidian_attention(
+            {"obsidian": {"enabled": True, "vault_path": str(vault)}, "stack": {}},
+            tasks=[
+                _task("a", status="blocked", achievement_status="candidate"),
+                _task("b", coach_status="needs_confirmation"),
+            ],
+            queued_intake=1,
+            now=datetime(2026, 11, 23, 10, tzinfo=UTC),
+        )
+
+    git_cached.assert_called_once_with(vault)
+    git_sync.assert_not_called()
+    recent_notes.assert_not_called()
+    assert set(result) == {"git", "today", "tasks", "achievements"}
+    assert result["tasks"]["review"] == 1
+    assert result["achievements"]["candidate"] == 1
+    assert result["achievements"]["queued_intake"] == 1
+    assert "recent_notes" not in result
+    assert str(vault) not in json.dumps(result)
 
 
 def test_obsidian_overview_is_explicit_when_unconfigured(tmp_path):

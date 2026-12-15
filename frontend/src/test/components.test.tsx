@@ -75,6 +75,7 @@ vi.stubGlobal("confirm", vi.fn(() => true));
 
 beforeEach(() => {
   Object.keys(store).forEach((k) => delete store[k]);
+  window.history.replaceState(null, "", "/");
 });
 
 // Mock fetch globally for components that fetch on mount
@@ -498,13 +499,15 @@ describe("TabBar", () => {
     expect(screen.getByText("12")).toBeInTheDocument();
   });
 
-  it("highlights active tab by default", () => {
+  it("highlights the active tab on the Active route", () => {
+    window.history.replaceState(null, "", "/#active");
     renderWithProvider(<TabBar activeCount={0} previousCount={0} />);
     const activeTab = screen.getByText(/Active/).closest(".tab");
     expect(activeTab?.classList.contains("active")).toBe(true);
   });
 
   it("renders tile and list view buttons", () => {
+    window.history.replaceState(null, "", "/#active");
     renderWithProvider(<TabBar activeCount={0} previousCount={0} />);
     expect(document.querySelector('[data-tip="Tile view"]')).toBeInTheDocument();
     expect(document.querySelector('[data-tip="List view"]')).toBeInTheDocument();
@@ -516,6 +519,7 @@ describe("TabBar", () => {
   });
 
   it("renders the sort control on the Active tab", () => {
+    window.history.replaceState(null, "", "/#active");
     renderWithProvider(<TabBar activeCount={0} previousCount={0} />);
     const sortSelect = document.querySelector('[data-tip="Sort running sessions by"]');
     expect(sortSelect).toBeInTheDocument();
@@ -523,6 +527,7 @@ describe("TabBar", () => {
   });
 
   it("dispatches SET_SORT_MODE when the sort control changes", () => {
+    window.history.replaceState(null, "", "/#active");
     renderWithProvider(<TabBar activeCount={0} previousCount={0} />);
     const sortSelect = document.querySelector(
       '[data-tip="Sort running sessions by"]',
