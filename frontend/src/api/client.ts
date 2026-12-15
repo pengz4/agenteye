@@ -182,6 +182,16 @@ export function mergeTasks(
   });
 }
 
+export async function evaluateAchievement(id: string): Promise<void> {
+  const response = await request(`/api/task/${encodeURIComponent(id)}/achievement/evaluate`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error ?? `Could not open Copilot (${response.status})`);
+  }
+}
+
 export function requestAchievementReview(id: string): Promise<AgentTask> {
   return post<AgentTask>(
     `/api/task/${encodeURIComponent(id)}/achievement/request`,
@@ -196,6 +206,10 @@ export function skipAchievement(id: string): Promise<AgentTask> {
 
 export function requestCoachPractice(id: string): Promise<AgentTask> {
   return post<AgentTask>(`/api/task/${encodeURIComponent(id)}/coach/request`);
+}
+
+export function skipCoachPractice(id: string): Promise<AgentTask> {
+  return post<AgentTask>(`/api/task/${encodeURIComponent(id)}/coach/skip`);
 }
 
 // ── Session data ─────────────────────────────────────────────────────────────

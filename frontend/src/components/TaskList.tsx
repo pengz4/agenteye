@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { evaluateAchievement } from "../api";
 import type { AgentTask } from "../types";
 import SessionConversationOverlay from "./SessionConversationOverlay";
 import { showToast } from "./Toast";
@@ -6,17 +7,34 @@ import { showToast } from "./Toast";
 interface TaskListProps {
   tasks: AgentTask[];
   presetQueue?: TaskQueue;
+  statusFilter?: TaskStatusFilter;
+  onStatusFilterChange?: (status: TaskStatusFilter) => void;
   pendingActions?: Record<string, string>;
   onConfirm: (id: string) => void;
   onReopen: (id: string) => void;
   onSplit: (id: string, title: string) => void;
   onMerge: (targetId: string, sourceId: string) => void;
   onRequestAchievement?: (id: string) => void;
+  onEvaluateAchievement?: (id: string) => Promise<void>;
   onSkipAchievement?: (id: string) => void;
   onRequestCoach?: (id: string) => void;
+  onSkipCoach?: (id: string) => void;
 }
 
 export type TaskQueue = "pending" | "achievement" | "coach" | "all";
+export type TaskStatusFilter =
+  | "pending"
+  | "achievement_pending"
+  | "coach_pending"
+  | "completed"
+  | "all";
+
+export function taskStatusForQueue(queue: TaskQueue): TaskStatusFilter {
+  if (queue === "pending") return "pending";
+  if (queue === "achievement") return "achievement_pending";
+  if (queue === "coach") return "coach_pending";
+  return "all";
+}
 
 export function parseTaskQueue(hash = window.location.hash): TaskQueue {
   const value = new URLSearchParams(hash.split("?")[1] ?? "").get("queue");
@@ -36,30 +54,65 @@ const TASK_STATUS: Record<
   merged: { label: "Merged", tone: "neutral" },
 };
 
-const INTAKE_STATUS = {
-  queued: "Queued — waiting for evaluation",
-  waiting_to_queue: "Waiting to be queued",
-  not_queued: "Request not queued",
-  unavailable: "Queue status unavailable",
-} as const;
-
-function IntakeEvaluation({ sourceKey }: { sourceKey: string }) {
-  const prompt = `Use the achievement-intake skill to evaluate only the AgentEye queued request with source_key ${JSON.stringify(sourceKey)}. Verify the evidence and check for an existing ledger entry before recording; leave other requests untouched.`;
-  const copy = async () => {
+function IntakeEvaluation({ launch }: { launch: () => Promise<void> }) {
+  const [launching, setLaunching] = useState(false);
+  const start = async () => {
+    setLaunching(true);
     try {
-      await navigator.clipboard.writeText(prompt);
-      showToast("Copilot prompt copied", "success");
-    } catch {
-      showToast("Clipboard unavailable. Select and copy the prompt manually.", "error");
+      await launch();
+      showToast("Copilot launch requested. Continue in the terminal.", "success");
+    } catch (caught) {
+      showToast(caught instanceof Error ? caught.message : "Could not open Copilot", "error");
+    } finally {
+      setLaunching(false);
     }
   };
   return (
-    <details>
-      <summary>Evaluate in Copilot</summary>
-      <p>Paste this prompt into Copilot to evaluate this request.</p>
-      <textarea aria-label="Copilot intake prompt" readOnly value={prompt} rows={4} />
-      <button type="button" className="view-btn" onClick={() => void copy()}>Copy prompt</button>
-    </details>
+    <button type="button" className="view-btn" disabled={launching} onClick={() => void start()}>
+      {launching ? "Opening Copilot…" : "Evaluate Achievement Intake"}
+    </button>
+  );
+}
+
+function WorkflowProgress({ task }: { task: AgentTask }) {
+  const taskComplete = task.status === "completed";
+  const intakeNotRequired = taskComplete && task.achievement_status === "not_candidate";
+  const intakeComplete = intakeNotRequired ||
+    ["linked", "skipped"].includes(task.achievement_status);
+  const coachComplete = intakeComplete && (
+    intakeNotRequired ||
+    task.coach_status === "off" ||
+    task.coach_status === "generated" ||
+    task.coach_status === "skipped"
+  );
+  const achievementOutcome =
+    task.achievement_status === "linked" ? "Recorded"
+      : task.achievement_status === "skipped" ? "Not Recorded"
+        : intakeNotRequired ? "Not Required"
+          : "";
+  const coachOutcome =
+    task.coach_status === "generated" ? "Generated"
+      : task.coach_status === "skipped" ? "Skipped"
+        : coachComplete ? "Not Required"
+          : "";
+  const steps = [
+    { label: "Task Complete", complete: taskComplete, outcome: "" },
+    { label: "Achievement Intake", complete: intakeComplete, outcome: achievementOutcome },
+    { label: "Coach Practice", complete: coachComplete, outcome: coachOutcome },
+  ];
+  return (
+    <ul className="task-workflow-progress" aria-label="Workflow progress">
+      {steps.map((step) => (
+        <li
+          key={step.label}
+          className={step.complete ? "is-complete" : "is-pending"}
+          aria-label={`${step.label} ${step.complete ? "completed" : "pending"}`}
+        >
+          <span aria-hidden="true">·</span>
+          {step.label}{step.complete && step.outcome ? ` — ${step.outcome}` : ""}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -111,18 +164,30 @@ function TaskCard({
   onSplit,
   onMerge,
   onRequestAchievement,
+  onEvaluateAchievement = evaluateAchievement,
   onSkipAchievement,
   onRequestCoach,
+  onSkipCoach,
   onViewSession,
 }: TaskListProps & { task: AgentTask; onViewSession: (task: AgentTask) => void }) {
   const pendingLabel = pendingActions[task.id];
   const isPending = Boolean(pendingLabel);
-  const status = TASK_STATUS[task.status];
+  const status = task.coach_status === "needs_confirmation"
+    ? { label: "Coach Pending", tone: "review" as const }
+    : task.coach_status === "pending"
+      ? { label: "Coach Requested", tone: "review" as const }
+    : task.status === "completed" && (
+        task.achievement_status === "candidate" ||
+        task.achievement_status === "pending_intake"
+      )
+      ? { label: "Intake Pending", tone: "review" as const }
+      : TASK_STATUS[task.status];
   const mergeOptions = tasks.filter(
     (candidate) =>
       candidate.id !== task.id &&
       candidate.session_id === task.session_id &&
-      candidate.status !== "completed",
+      (candidate.status === "awaiting_confirmation" ||
+        candidate.status === "blocked"),
   );
   const split = () => {
     const title = window.prompt("Title for the new task");
@@ -156,21 +221,7 @@ function TaskCard({
               Obsidian: {task.obsidian_path}
             </div>
           )}
-          {task.achievement_status === "candidate" && (
-            <div className="task-review-note is-warn">
-              Achievement intake is evaluating this task automatically
-            </div>
-          )}
-          {task.achievement_status === "linked" && (
-            <div className="task-review-note is-success">
-              Achievement linked: {task.achievement_ref}
-            </div>
-          )}
-          {task.achievement_status === "pending_intake" && (
-            <div className="task-review-note is-warn">
-              {INTAKE_STATUS[task.achievement_intake_state ?? "unavailable"]}
-            </div>
-          )}
+          <WorkflowProgress task={task} />
           {task.achievement_status === "skipped" && (
             <div className="task-review-reference">Achievement skipped</div>
           )}
@@ -219,11 +270,11 @@ function TaskCard({
         ) : (
           <button
             className="view-btn"
-            aria-label={pendingLabel || "Confirm complete"}
+            aria-label={pendingLabel || "Task Complete"}
             onClick={() => onConfirm(task.id)}
             disabled={isPending}
           >
-            {pendingLabel || "Confirm complete"}
+            {pendingLabel || "Task Complete"}
           </button>
         )}
         <button
@@ -252,19 +303,23 @@ function TaskCard({
             ))}
           </select>
         )}
-        {task.status === "completed" && task.achievement_status === "candidate" && (
+        {task.status === "completed" &&
+          (task.achievement_status === "candidate" ||
+            task.achievement_status === "pending_intake") && (
           <button
             className="view-btn"
-            aria-label="Skip achievement"
+            aria-label="Skip Achievement Intake"
             onClick={() => onSkipAchievement?.(task.id)}
             disabled={isPending}
           >
-            Skip
+            Skip Achievement Intake
           </button>
         )}
-        {task.status === "completed" && task.achievement_intake_state === "queued" &&
+        {task.status === "completed" &&
+          (task.achievement_status === "candidate" ||
+            task.achievement_intake_state === "queued") &&
           task.achievement_source_key && (
-            <IntakeEvaluation sourceKey={task.achievement_source_key} />
+            <IntakeEvaluation launch={() => onEvaluateAchievement(task.id)} />
           )}
         {task.status === "completed" && task.achievement_intake_state === "not_queued" &&
           onRequestAchievement && (
@@ -285,14 +340,24 @@ function TaskCard({
         )}
         {task.achievement_status === "linked" &&
           task.coach_status === "needs_confirmation" && (
-            <button
-              className="view-btn"
-              aria-label="Generate coach practice"
-              onClick={() => onRequestCoach?.(task.id)}
-              disabled={isPending}
-            >
-              Generate Coach Practice
-            </button>
+            <>
+              <button
+                className="view-btn"
+                aria-label="Generate Coach Practice"
+                onClick={() => onRequestCoach?.(task.id)}
+                disabled={isPending}
+              >
+                Generate Coach Practice
+              </button>
+              <button
+                className="view-btn"
+                aria-label="Skip Coach Practice"
+                onClick={() => onSkipCoach?.(task.id)}
+                disabled={isPending}
+              >
+                Skip Coach Practice
+              </button>
+            </>
           )}
       </div>
     </article>
@@ -300,30 +365,58 @@ function TaskCard({
 }
 
 export default function TaskList(props: TaskListProps) {
+  const key = props.statusFilter === undefined
+    ? props.presetQueue ?? "all"
+    : "controlled";
+  return <TaskListContent key={key} {...props} />;
+}
+
+function TaskListContent(props: TaskListProps) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState("all");
-  const [status, setStatus] = useState("all");
+  const [localStatus, setLocalStatus] = useState<TaskStatusFilter>(
+    () => taskStatusForQueue(props.presetQueue ?? "all"),
+  );
+  const status = props.statusFilter ?? localStatus;
+  const setStatus = (next: TaskStatusFilter) => {
+    if (props.statusFilter === undefined) setLocalStatus(next);
+    props.onStatusFilterChange?.(next);
+  };
   const [conversationTask, setConversationTask] = useState<AgentTask | null>(null);
+
+  const reviewableTasks = useMemo(
+    () => props.tasks.filter((task) =>
+      task.status === "awaiting_confirmation" ||
+      task.status === "blocked" ||
+      task.status === "completed"
+    ),
+    [props.tasks],
+  );
 
   const visible = useMemo(
     () =>
-      props.tasks
+      reviewableTasks
         .filter((task) => {
-          if (props.presetQueue === "pending") {
+          if (status === "all") return true;
+          if (status === "pending") {
             return task.status === "awaiting_confirmation" || task.status === "blocked";
           }
-          if (props.presetQueue === "achievement") {
+          if (status === "achievement_pending") {
             return task.achievement_status === "candidate" ||
               task.achievement_status === "pending_intake";
           }
-          if (props.presetQueue === "coach") {
+          if (status === "coach_pending") {
             return task.coach_status === "needs_confirmation";
           }
-          return task.status === "awaiting_confirmation" ||
-            task.status === "blocked" ||
-            task.status === "completed";
+          if (status === "completed") {
+            return task.status === "completed" &&
+              task.achievement_status !== "candidate" &&
+              task.achievement_status !== "pending_intake" &&
+              task.coach_status !== "needs_confirmation" &&
+              task.coach_status !== "pending";
+          }
+          return task.status === status;
         })
-        .filter((task) => status === "all" || (status === "pending" ? task.status !== "completed" : task.status === status))
         .filter((task) => source === "all" || task.source === source)
         .filter((task) => {
           const needle = query.trim().toLocaleLowerCase();
@@ -346,7 +439,7 @@ export default function TaskList(props: TaskListProps) {
             ? a.updated_at.localeCompare(b.updated_at)
             : b.updated_at.localeCompare(a.updated_at);
         }),
-    [props.presetQueue, props.tasks, query, source, status],
+    [reviewableTasks, query, source, status],
   );
 
   const groups = useMemo(() => {
@@ -377,11 +470,15 @@ export default function TaskList(props: TaskListProps) {
         </label>
         <label>
           <span>Status</span>
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="pending">Pending</option>
-            <option value="blocked">Blocked</option>
-            <option value="completed">Completed only</option>
-            <option value="all">All reviews</option>
+          <select
+            value={status}
+            onChange={(event) => setStatus(event.target.value as TaskStatusFilter)}
+          >
+            <option value="pending">Task Review Pending</option>
+            <option value="achievement_pending">Achievement Intake Pending</option>
+            <option value="coach_pending">Coach Confirmation Pending</option>
+            <option value="completed">Completed</option>
+            <option value="all">All Tasks</option>
           </select>
         </label>
         <label>
@@ -391,7 +488,7 @@ export default function TaskList(props: TaskListProps) {
             {availableSources.map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
-        <strong className="task-review-count">{visible.length} of {props.tasks.length}</strong>
+        <strong className="task-review-count">{visible.length} of {reviewableTasks.length}</strong>
       </div>
 
       {visible.length === 0 ? (

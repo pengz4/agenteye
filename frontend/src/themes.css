@@ -598,6 +598,22 @@ a:hover { text-decoration: underline; }
 }
 .task-review-note.is-warn { color: var(--yellow); }
 .task-review-note.is-success { color: var(--green); }
+.task-workflow-progress {
+  display: grid;
+  gap: 3px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+}
+.task-workflow-progress li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.task-workflow-progress li::before { content: none; }
+.task-workflow-progress li.is-complete { color: var(--green); }
+.task-workflow-progress li.is-pending { color: var(--yellow); }
 .task-review-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1260,7 +1276,7 @@ button.hamburger-item {
   padding: 14px 16px; transition: background 0.1s; position: relative;
 }
 .session-card:last-child { border-bottom: none; }
-.session-card:hover { background: var(--surface2); transition-delay: 0.4s; }
+.session-card:hover { background: var(--surface2); }
 .session-card:not(:hover) { transition-delay: 0s; }
 .session-card.active-session { border-left: 3px solid var(--green); }
 .session-card.waiting-session { border-left: 3px solid var(--yellow); }
@@ -1293,7 +1309,6 @@ body:has(.disconnect-overlay) .header-live-dot {
   font-size: 12px; padding: 2px 9px; border-radius: 10px; font-weight: 500;
   transition: background 0.15s;
 }
-.badge:hover { transition-delay: 0.4s; }
 .badge:not(:hover) { transition-delay: 0s; }
 .badge-repo { background: rgba(88,166,255,0.12); color: var(--accent); }
 .badge-branch { background: rgba(188,140,255,0.12); color: var(--purple); }
@@ -1364,7 +1379,7 @@ body:has(.disconnect-overlay) .header-live-dot {
   border-radius: 4px; padding: 5px 10px; font-size: 13px; cursor: pointer;
   white-space: nowrap; transition: background 0.15s, color 0.15s; flex-shrink: 0;
 }
-.copy-btn:hover, .focus-btn:hover { background: var(--accent); color: #fff; border-color: var(--accent); transition-delay: 0.4s; }
+.copy-btn:hover, .focus-btn:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
 .copy-btn:not(:hover), .focus-btn:not(:hover) { transition-delay: 0s; }
 .copy-btn.copied { background: var(--green); color: #fff; border-color: var(--green); }
 
@@ -1499,7 +1514,7 @@ body:has(.disconnect-overlay) .header-live-dot {
   border-radius: 6px; padding: 5px 12px; font-size: 14px; cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
-.view-btn:hover { background: var(--copy-hover); transition-delay: 0.4s; }
+.view-btn:hover { background: var(--copy-hover); }
 .view-btn:not(:hover) { transition-delay: 0s; }
 .view-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
 .notif-popover {

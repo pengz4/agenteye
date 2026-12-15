@@ -204,7 +204,7 @@ it("shows attention counts in Today and review workspace navigation", () => {
   const navigation = screen.getByRole("navigation", { name: "Workspace navigation" });
   for (const [name, count] of [
     ["Today", "16"],
-    ["Task Review", "8"],
+    ["Task Review", "4"],
     ["Skill Review", "2"],
     ["Obsidian", "5"],
   ]) {

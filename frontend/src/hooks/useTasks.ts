@@ -5,9 +5,11 @@ import {
   mergeTasks,
   requestAchievementReview,
   requestCoachPractice,
+  skipCoachPractice,
   reopenTask,
   skipAchievement,
   splitTask,
+  syncTasks,
 } from "../api";
 import type { AgentTask } from "../types";
 import { showToast } from "../components/Toast";
@@ -16,7 +18,10 @@ import { showToast } from "../components/Toast";
 const TASK_POLL_MS = 5000;
 
 export function useTasks(
-  { enabled = true }: { enabled?: boolean } = {},
+  {
+    enabled = true,
+    reconcileOnEnable = false,
+  }: { enabled?: boolean; reconcileOnEnable?: boolean } = {},
 ) {
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [loading, setLoading] = useState(true);
@@ -24,9 +29,11 @@ export function useTasks(
   const [pendingActions, setPendingActions] = useState<Record<string, string>>({});
   const pendingTaskIds = useRef(new Set<string>());
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (reconcile = false) => {
     try {
-      const nextTasks = await fetchTasks();
+      const nextTasks = reconcile
+        ? (await syncTasks()).tasks
+        : await fetchTasks();
       setTasks(nextTasks);
       setError(null);
     } catch (caught) {
@@ -51,12 +58,12 @@ export function useTasks(
     };
     const start = () => {
       if (timer === null) {
-        timer = window.setInterval(() => void refresh(), TASK_POLL_MS);
+        timer = window.setInterval(() => void refresh(false), TASK_POLL_MS);
       }
     };
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        void refresh();
+        void refresh(false);
         start();
       } else {
         stop();
@@ -64,14 +71,14 @@ export function useTasks(
     };
 
     setLoading(true);
-    void refresh();
+    void refresh(reconcileOnEnable);
     if (document.visibilityState === "visible") start();
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       document.removeEventListener("visibilitychange", handleVisibility);
       stop();
     };
-  }, [enabled, refresh]);
+  }, [enabled, reconcileOnEnable, refresh]);
 
   const runAction = useCallback(async (
     id: string,
@@ -112,12 +119,24 @@ export function useTasks(
     pendingActions,
     reviewCount: tasks.filter((task) =>
       task.status === "awaiting_confirmation" ||
-      task.status === "blocked" ||
-      (task.status === "completed" && task.achievement_intake_state === "not_queued") ||
-      task.coach_status === "needs_confirmation"
+      task.status === "blocked"
     ).length,
     confirm: (id: string) =>
-      runAction(id, "Confirming…", () => confirmTask(id), "Task confirmed"),
+      runAction(id, "Completing task…", async () => {
+        const completed = await confirmTask(id);
+        setTasks((current) => current.map((task) =>
+          task.id === id ? { ...task, ...completed } : task
+        ));
+        try {
+          return await requestAchievementReview(id);
+        } catch {
+          showToast(
+            "Task completed. Achievement intake will retry automatically.",
+            "info",
+          );
+          return completed;
+        }
+      }, "Task completed and queued for achievement intake"),
     reopen: (id: string) =>
       runAction(id, "Reopening…", () => reopenTask(id), "Task reopened"),
     split: (id: string, title: string) =>
@@ -146,5 +165,7 @@ export function useTasks(
         () => requestCoachPractice(id),
         "Coach practice requested",
       ),
+    skipCoach: (id: string) =>
+      runAction(id, "Skipping…", () => skipCoachPractice(id), "Coach practice skipped"),
   };
 }

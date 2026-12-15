@@ -234,6 +234,15 @@ describe("App", () => {
         payload = {};
       } else if (String(url).includes("/api/control-plane")) {
         payload = { runtimes: [] };
+      } else if (String(url).includes("/api/tasks/sync")) {
+        payload = {
+          tasks: [],
+          reconciled: 0,
+          obsidian_synced: 0,
+          obsidian_status: "disabled",
+          achievement_linked: 0,
+          coach_staged: 0,
+        };
       } else if (String(url).includes("/api/tasks")) {
         payload = [];
       } else if (String(url).includes("/api/server-info")) {
@@ -258,11 +267,120 @@ describe("App", () => {
     vi.unstubAllGlobals();
   });
 
+  it("resets Task Review to the same deep-linked queue on every navigation", async () => {
+    window.history.replaceState(null, "", "/#tasks?queue=pending");
+    const pendingTask = {
+      id: "pending",
+      session_id: "session-pending",
+      source: "copilot",
+      title: "Pending task",
+      summary: "Pending task",
+      status: "awaiting_confirmation",
+      cwd: "/root",
+      start_date: "2026-12-08",
+      last_activity_date: "2026-12-08",
+      last_turn_index: 0,
+      created_at: "2026-12-08T00:00:00Z",
+      updated_at: "2026-12-08T00:00:00Z",
+      completed_at: null,
+      obsidian_path: null,
+      merged_into: null,
+      achievement_status: "not_candidate",
+      achievement_source_key: null,
+      achievement_ref: null,
+      coach_status: "off",
+    };
+    const completedTask = {
+      ...pendingTask,
+      id: "completed",
+      session_id: "session-completed",
+      title: "Completed task",
+      summary: "Completed task",
+      status: "completed",
+      completed_at: "2026-12-08T01:00:00Z",
+    };
+    const tasks = [pendingTask, completedTask];
+    const fetchMock = vi.fn((url: string) => {
+      const target = String(url);
+      let payload: unknown = {};
+      if (target.includes("/api/tasks/sync")) {
+        payload = {
+          tasks,
+          reconciled: 0,
+          obsidian_synced: 0,
+          obsidian_status: "disabled",
+          achievement_linked: 0,
+          coach_staged: 0,
+        };
+      } else if (target.includes("/api/tasks")) {
+        payload = tasks;
+      } else if (target.includes("/api/attention")) {
+        payload = {
+          total_actionable: 1,
+          items: [],
+          counts: {
+            waiting_agents: 0,
+            task_reviews: 1,
+            achievement_pending: 0,
+            coach_pending: 0,
+            skill_reviews: 0,
+            obsidian_dirty: 0,
+          },
+        };
+      } else if (target.includes("/api/session-counts")) {
+        payload = { active: 0, previous: 0 };
+      } else if (
+        target.includes("/api/sessions") ||
+        target.includes("/api/remote-sessions")
+      ) {
+        payload = [];
+      } else if (target.includes("/api/processes")) {
+        payload = {};
+      } else if (target.includes("/api/control-plane")) {
+        payload = { runtimes: [] };
+      } else if (target.includes("/api/server-info")) {
+        payload = { pid: 1, port: "5112" };
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: () => Promise.resolve(payload),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Pending task" }))
+      .toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), {
+      target: { value: "completed" },
+    });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search task reviews" }), {
+      target: { value: "task" },
+    });
+    expect(screen.getByRole("heading", { name: "Completed task" })).toBeInTheDocument();
+
+    window.dispatchEvent(new Event("agenteye:navigate"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Pending task" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("heading", { name: "Completed task" }))
+      .not.toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Search task reviews" }))
+      .toHaveValue("task");
+    vi.unstubAllGlobals();
+  });
+
   it("removes session search and widgets from Task Review", async () => {
     const fetchMock = vi.fn((url: string) => {
       let payload: unknown = {};
       if (String(url).includes("/api/attention")) {
-        payload = { total_actionable: 0, items: [], counts: { waiting_agents: 0 } };
+        payload = {
+          total_actionable: 0, items: [],
+          counts: { waiting_agents: 0, task_reviews: 0, achievement_pending: 0, coach_pending: 0 },
+        };
       } else if (String(url).includes("/api/session-counts")) {
         payload = { active: 4, previous: 12 };
       } else if (
@@ -274,6 +392,15 @@ describe("App", () => {
         payload = {};
       } else if (String(url).includes("/api/control-plane")) {
         payload = { runtimes: [] };
+      } else if (String(url).includes("/api/tasks/sync")) {
+        payload = {
+          tasks: [],
+          reconciled: 0,
+          obsidian_synced: 0,
+          obsidian_status: "disabled",
+          achievement_linked: 0,
+          coach_staged: 0,
+        };
       } else if (String(url).includes("/api/tasks")) {
         payload = [];
       } else if (String(url).includes("/api/server-info")) {

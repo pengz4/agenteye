@@ -56,11 +56,9 @@ export default function WorkspaceSidebar({
     today: attention?.total_actionable,
     active: activeCount,
     previous: previousCount,
-    tasks: attention?.counts
-      ? attention.counts.task_reviews +
-        attention.counts.achievement_pending +
-        attention.counts.coach_pending
-      : taskCount,
+    tasks: currentTab === "tasks"
+      ? taskCount
+      : attention?.counts?.task_reviews ?? taskCount,
     skills: attention?.counts?.skill_reviews,
     obsidian: attention?.counts?.obsidian_dirty,
   };

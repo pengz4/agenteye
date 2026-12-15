@@ -1,7 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import TaskList, { parseTaskQueue } from "../components/TaskList";
+import { ToastContainer } from "../components/Toast";
 import type { AgentTask } from "../types";
+import themeCss from "../themes.css?raw";
 
 
 const task = (overrides: Partial<AgentTask> = {}): AgentTask => ({
@@ -29,8 +31,19 @@ const task = (overrides: Partial<AgentTask> = {}): AgentTask => ({
 
 
 describe("TaskList", () => {
-  it("offers a scoped Copilot prompt for queued intake, not retry or skip", () => {
+  it("does not delay hover feedback on action controls", () => {
+    expect(themeCss).not.toMatch(/\.view-btn:hover[^}]*transition-delay:\s*0\.4s/);
+    expect(themeCss).not.toMatch(/\.copy-btn:hover[^}]*transition-delay:\s*0\.4s/);
+    expect(themeCss).not.toMatch(/\.focus-btn:hover[^}]*transition-delay:\s*0\.4s/);
+  });
+
+  it("launches only the selected queued intake without a manual prompt", async () => {
+    let failLaunch: (reason: Error) => void = () => {};
+    const launch = vi.fn(() => new Promise<void>((_, reject) => { failLaunch = reject; }));
+    const skip = vi.fn();
     render(
+      <>
+      <ToastContainer />
       <TaskList
         presetQueue="achievement"
         tasks={[task({
@@ -43,15 +56,35 @@ describe("TaskList", () => {
         onSplit={vi.fn()}
         onMerge={vi.fn()}
         onRequestAchievement={vi.fn()}
-        onSkipAchievement={vi.fn()}
-      />,
+        onSkipAchievement={skip}
+        onEvaluateAchievement={launch}
+      />
+      </>,
     );
 
-    expect(screen.getByText("Queued — waiting for evaluation")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Evaluate in Copilot"));
-    const prompt = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Copilot intake prompt" });
-    expect(prompt.value).toContain('"task:task-1"');
-    expect(screen.queryByRole("button", { name: /retry|skip/i })).not.toBeInTheDocument();
+    const workflow = within(screen.getByRole("list", { name: "Workflow progress" }));
+    expect(workflow.getByRole("listitem", { name: "Task Complete completed" }))
+      .toHaveClass("is-complete");
+    expect(workflow.getByRole("listitem", { name: "Achievement Intake pending" }))
+      .toHaveClass("is-pending");
+    expect(workflow.getByRole("listitem", { name: "Coach Practice pending" }))
+      .toHaveClass("is-pending");
+    expect(screen.getByRole("status", { name: "Task status: Intake Pending" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Task status: Completed" }))
+      .not.toBeInTheDocument();
+    expect(screen.queryByText("Use a prompt instead")).not.toBeInTheDocument();
+    const evaluate = screen.getByRole("button", { name: "Evaluate Achievement Intake" });
+    fireEvent.click(evaluate);
+    expect(launch).toHaveBeenCalledExactlyOnceWith("task-1");
+    expect(evaluate).toBeDisabled();
+    failLaunch(new Error("Terminal unavailable"));
+    expect(await screen.findByText(/Terminal unavailable/)).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Copilot intake prompt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Evaluate Achievement Intake" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Retry queueing" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Skip Achievement Intake" }));
+    expect(skip).toHaveBeenCalledExactlyOnceWith("task-1");
   });
 
   it("offers to retry confirmed missing intake without claiming to evaluate it", () => {
@@ -74,7 +107,35 @@ describe("TaskList", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry queueing" }));
     expect(retry).toHaveBeenCalledWith("task-1");
-    expect(screen.queryByText("Evaluate in Copilot")).not.toBeInTheDocument();
+    expect(screen.queryByText("Evaluate Achievement Intake")).not.toBeInTheDocument();
+  });
+
+  it("shows Achievement Intake immediately for a just-completed candidate", async () => {
+    const evaluate = vi.fn(() => Promise.resolve());
+    const skip = vi.fn();
+    render(
+      <TaskList
+        presetQueue="achievement"
+        tasks={[task({
+          status: "completed",
+          achievement_status: "candidate",
+        })]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+        onEvaluateAchievement={evaluate}
+        onSkipAchievement={skip}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Evaluate Achievement Intake" }));
+    expect(evaluate).toHaveBeenCalledExactlyOnceWith("task-1");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Evaluate Achievement Intake" }))
+        .toBeEnabled(),
+    );
+    expect(screen.getByRole("button", { name: "Skip Achievement Intake" })).toBeVisible();
   });
   it("opens each Today queue without hiding completed achievement or coach work", () => {
     const tasks = [
@@ -122,7 +183,18 @@ describe("TaskList", () => {
     rerender(<TaskList {...props} presetQueue="coach" />);
     expect(screen.getByRole("heading", { name: "Coach confirmation" }))
       .toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Status" }))
+      .toHaveDisplayValue("Coach Confirmation Pending");
+    expect(screen.getByRole("status", { name: "Task status: Coach Pending" }))
+      .toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Queued achievement" }))
+      .not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), {
+      target: { value: "pending" },
+    });
+    expect(screen.getByRole("heading", { name: "Pending task" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Coach confirmation" }))
       .not.toBeInTheDocument();
   });
 
@@ -132,6 +204,99 @@ describe("TaskList", () => {
     expect(parseTaskQueue("#tasks?queue=pending")).toBe("pending");
     expect(parseTaskQueue("#tasks")).toBe("pending");
     expect(parseTaskQueue("#tasks?queue=unknown")).toBe("pending");
+  });
+
+  it("lets the status filter show completed work inside the pending default queue", () => {
+    render(
+      <TaskList
+        presetQueue="pending"
+        tasks={[
+          task({ id: "pending", title: "Pending task" }),
+          task({
+            id: "completed",
+            title: "Completed task",
+            status: "completed",
+            completed_at: "2026-11-20T12:00:00Z",
+            achievement_status: "linked",
+          }),
+        ]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: /status/i }), {
+      target: { value: "completed" },
+    });
+    expect(screen.getByRole("heading", { name: "Completed task" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Pending task" })).not.toBeInTheDocument();
+  });
+
+  it("offers action-oriented status filters and filters queued intake", () => {
+    render(
+      <TaskList
+        presetQueue="pending"
+        tasks={[
+          task({
+            id: "review",
+            title: "Review pending task",
+            achievement_status: "not_candidate",
+          }),
+          task({
+            id: "intake",
+            title: "Achievement intake task",
+            status: "completed",
+            achievement_status: "pending_intake",
+            achievement_intake_state: "queued",
+          }),
+          task({
+            id: "finished",
+            title: "Finished task",
+            status: "completed",
+            achievement_status: "linked",
+          }),
+          task({
+            id: "coach-final",
+            title: "Coach confirmation task",
+            status: "completed",
+            achievement_status: "linked",
+            coach_status: "needs_confirmation",
+          }),
+          task({
+            id: "coach-requested",
+            title: "Coach requested task",
+            status: "completed",
+            achievement_status: "linked",
+            coach_status: "pending",
+          }),
+          task({ id: "blocked", title: "Blocked task", status: "blocked" }),
+        ]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    const filter = screen.getByRole("combobox", { name: "Status" });
+    expect(filter).toHaveDisplayValue("Task Review Pending");
+    expect(screen.queryByRole("option", { name: "Blocked" })).not.toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "achievement_pending" } });
+    expect(screen.getByRole("heading", { name: "Achievement intake task" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Review pending task" }))
+      .not.toBeInTheDocument();
+
+    fireEvent.change(filter, { target: { value: "completed" } });
+    expect(screen.getByRole("heading", { name: "Finished task" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Achievement intake task" }))
+      .not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Coach confirmation task" }))
+      .not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Coach requested task" }))
+      .not.toBeInTheDocument();
   });
 
   it("shows awaiting confirmation tasks and completes one", () => {
@@ -147,7 +312,7 @@ describe("TaskList", () => {
     );
 
     expect(screen.getByText("Build the dashboard")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm complete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Task Complete" }));
     expect(confirm).toHaveBeenCalledWith("task-1");
   });
 
@@ -258,7 +423,7 @@ describe("TaskList", () => {
     render(
       <TaskList
         tasks={[task()]}
-        pendingActions={{ "task-1": "Confirming…" }}
+        pendingActions={{ "task-1": "Completing task…" }}
         onConfirm={vi.fn()}
         onReopen={vi.fn()}
         onSplit={vi.fn()}
@@ -266,11 +431,11 @@ describe("TaskList", () => {
       />,
     );
 
-    const confirm = screen.getByRole("button", { name: "Confirming…" });
+    const confirm = screen.getByRole("button", { name: "Completing task…" });
     expect(confirm).toBeDisabled();
     expect(screen.getByRole("button", { name: "Split into new task" })).toBeDisabled();
-    expect(screen.getByRole("status", { name: "Task action: Confirming…" }))
-      .toHaveTextContent("Confirming…");
+    expect(screen.getByRole("status", { name: "Task action: Completing task…" }))
+      .toHaveTextContent("Completing task…");
   });
 
   it("lets a completed task be reopened", () => {
@@ -397,6 +562,28 @@ describe("TaskList", () => {
     expect(merge).toHaveBeenCalledWith("task-1", "task-2");
   });
 
+  it("does not offer an already merged task as a merge target", () => {
+    render(
+      <TaskList
+        tasks={[
+          task(),
+          task({
+            id: "task-merged",
+            title: "Already merged",
+            status: "merged",
+            merged_into: "task-1",
+          }),
+        ]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByLabelText("Merge with task")).not.toBeInTheDocument();
+  });
+
   it("shows an empty state", () => {
     render(
       <TaskList
@@ -410,6 +597,28 @@ describe("TaskList", () => {
     expect(screen.getByText(/No tasks need review/)).toBeInTheDocument();
   });
 
+  it("counts only reviewable tasks in the All Tasks total", () => {
+    render(
+      <TaskList
+        presetQueue="all"
+        tasks={[
+          task({ id: "pending" }),
+          task({ id: "completed", status: "completed", achievement_status: "linked" }),
+          task({ id: "active", status: "active", title: "Active task" }),
+          task({ id: "merged", status: "merged", title: "Merged task" }),
+        ]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("2 of 2")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Active task" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Merged task" })).not.toBeInTheDocument();
+  });
+
   it("keeps completed tasks after every unfinished task", () => {
     render(
       <TaskList
@@ -418,6 +627,7 @@ describe("TaskList", () => {
             id: "completed-newest",
             title: "Completed newest",
             status: "completed",
+            achievement_status: "linked",
             completed_at: "2026-11-20T12:00:00Z",
             updated_at: "2026-11-20T12:00:00Z",
           }),
@@ -437,6 +647,7 @@ describe("TaskList", () => {
             id: "completed-oldest",
             title: "Completed oldest",
             status: "completed",
+            achievement_status: "linked",
             completed_at: "2026-11-20T08:00:00Z",
             updated_at: "2026-11-20T08:00:00Z",
           }),
@@ -456,7 +667,8 @@ describe("TaskList", () => {
       "Completed oldest",
       "Completed newest",
     ]);
-    expect(screen.getAllByText("Completed")).toHaveLength(2);
+    expect(screen.getAllByRole("status", { name: "Task status: Completed" }))
+      .toHaveLength(2);
     expect(screen.getByRole("status", { name: "Task status: Blocked" }))
       .toHaveClass("task-status-blocked");
   });
@@ -476,12 +688,13 @@ describe("TaskList", () => {
 
     expect(screen.queryByRole("button", { name: "Request achievement review" }))
       .not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Skip achievement" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Skip Achievement Intake" })).toBeInTheDocument();
     expect(request).not.toHaveBeenCalled();
   });
 
   it("shows linked achievement and asks before coach generation", () => {
     const coach = vi.fn();
+    const skipCoach = vi.fn();
     render(
       <TaskList
         tasks={[task({
@@ -495,12 +708,88 @@ describe("TaskList", () => {
         onSplit={vi.fn()}
         onMerge={vi.fn()}
         onRequestCoach={coach}
+        onSkipCoach={skipCoach}
       />,
     );
 
-    expect(screen.getByText(/Achievement linked/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Generate coach practice" }));
+    const workflow = within(screen.getByRole("list", { name: "Workflow progress" }));
+    expect(workflow.getByRole("listitem", { name: "Task Complete completed" }))
+      .toHaveClass("is-complete");
+    expect(workflow.getByRole("listitem", { name: "Achievement Intake completed" }))
+      .toHaveClass("is-complete");
+    expect(workflow.getByRole("listitem", { name: "Coach Practice pending" }))
+      .toHaveClass("is-pending");
+    expect(screen.queryByRole("button", { name: "Coach Practice" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Generate Coach Practice" }));
     expect(coach).toHaveBeenCalledWith("task-1");
+    fireEvent.click(screen.getByRole("button", { name: "Skip Coach Practice" }));
+    expect(skipCoach).toHaveBeenCalledWith("task-1");
+  });
+
+  it("shows coach work as requested until generation finishes", () => {
+    render(
+      <TaskList
+        presetQueue="all"
+        tasks={[task({
+          status: "completed",
+          achievement_status: "linked",
+          coach_status: "pending",
+        })]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("status", { name: "Task status: Coach Requested" }))
+      .toBeInTheDocument();
+  });
+
+  it("marks non-candidate completed tasks as fully complete", () => {
+    render(
+      <TaskList
+        presetQueue="all"
+        tasks={[task({
+          status: "completed",
+          achievement_status: "not_candidate",
+          coach_status: "off",
+        })]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    const workflow = within(screen.getByRole("list", { name: "Workflow progress" }));
+    for (const label of ["Task Complete", "Achievement Intake", "Coach Practice"]) {
+      expect(workflow.getByRole("listitem", { name: `${label} completed` }))
+        .toHaveClass("is-complete");
+    }
+    expect(workflow.getByText("Achievement Intake — Not Required")).toBeVisible();
+    expect(workflow.getByText("Coach Practice — Not Required")).toBeVisible();
+  });
+
+  it("shows recorded and generated outcomes in completed workflow steps", () => {
+    render(
+      <TaskList
+        presetQueue="all"
+        tasks={[task({
+          status: "completed",
+          achievement_status: "linked",
+          coach_status: "generated",
+        })]}
+        onConfirm={vi.fn()}
+        onReopen={vi.fn()}
+        onSplit={vi.fn()}
+        onMerge={vi.fn()}
+      />,
+    );
+
+    const workflow = within(screen.getByRole("list", { name: "Workflow progress" }));
+    expect(workflow.getByText("Achievement Intake — Recorded")).toBeVisible();
+    expect(workflow.getByText("Coach Practice — Generated")).toBeVisible();
   });
 
   it("allows skipping a candidate and reviewing it again later", () => {
@@ -532,7 +821,7 @@ describe("TaskList", () => {
         onSkipAchievement={skip}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Skip achievement" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip Achievement Intake" }));
     expect(skip).toHaveBeenCalledWith("task-1");
   });
 });

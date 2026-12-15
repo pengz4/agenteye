@@ -32,6 +32,8 @@ export {
   fetchSkillFeedbackOverview,
   acknowledgeSkillFeedback,
   requestAchievementReview,
+  evaluateAchievement,
   skipAchievement,
   requestCoachPractice,
+  skipCoachPractice,
 } from "./client";

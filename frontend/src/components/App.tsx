@@ -23,7 +23,11 @@ import DisconnectOverlay from "./DisconnectOverlay";
 import Tooltip from "./Tooltip";
 import AutostartPopover from "./AutostartPopover";
 import { ToastContainer } from "./Toast";
-import TaskList, { parseTaskQueue } from "./TaskList";
+import TaskList, {
+  parseTaskQueue,
+  taskStatusForQueue,
+  type TaskStatusFilter,
+} from "./TaskList";
 import MemoryWorkbench from "./MemoryWorkbench";
 import ObsidianWorkbench from "./ObsidianWorkbench";
 import SkillReviewWorkbench from "./SkillReviewWorkbench";
@@ -87,9 +91,13 @@ function Dashboard() {
   });
   const taskState = useTasks({
     enabled: currentTab === "tasks" || currentTab === "obsidian",
+    reconcileOnEnable: currentTab === "tasks",
   });
   const attention = useAttention();
   const [taskQueue, setTaskQueue] = useState(parseTaskQueue);
+  const [taskStatusFilter, setTaskStatusFilter] = useState<TaskStatusFilter>(
+    () => taskStatusForQueue(parseTaskQueue()),
+  );
   const [activeState, setActiveState] = useState<string | null>(() =>
     new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("state"),
   );
@@ -151,7 +159,9 @@ function Dashboard() {
     const navigate = () => {
       const [tab] = window.location.hash.replace("#", "").split("?");
       dispatch({ type: "SET_TAB", tab: tab as Tab });
-      setTaskQueue(parseTaskQueue());
+      const queue = parseTaskQueue();
+      setTaskQueue(queue);
+      setTaskStatusFilter(taskStatusForQueue(queue));
       setActiveState(
         new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("state"),
       );
@@ -274,6 +284,8 @@ function Dashboard() {
           <TaskList
             tasks={taskState.tasks}
             presetQueue={taskQueue}
+            statusFilter={taskStatusFilter}
+            onStatusFilterChange={setTaskStatusFilter}
             pendingActions={taskState.pendingActions}
             onConfirm={taskState.confirm}
             onReopen={taskState.reopen}
@@ -282,6 +294,7 @@ function Dashboard() {
             onRequestAchievement={taskState.requestAchievement}
             onSkipAchievement={taskState.skipAchievement}
             onRequestCoach={taskState.requestCoach}
+            onSkipCoach={taskState.skipCoach}
           />
           </div>
 
