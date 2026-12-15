@@ -1,4 +1,5 @@
 import sqlite3
+from pathlib import Path
 from unittest.mock import patch
 
 from src.task_store import TaskStore
@@ -119,8 +120,7 @@ def test_task_list_hides_existing_internal_sessions(client, tmp_path):
         session_id="skill-run",
         source="copilot",
         title=(
-            "Read and follow /root/.copilot/skills/daily-outlook-todo/SKILL.md "
-            "for date 2026-11-20."
+            "Read and follow /root/.copilot/skills/daily-outlook-todo/SKILL.md for date 2026-11-20."
         ),
         turn_index=0,
         cwd="/root/.copilot/skills/daily-outlook-todo",
@@ -361,6 +361,18 @@ def test_confirm_reopen_split_and_merge_task_actions(client, tmp_path):
     assert reopened.json()["status"] == "active"
     assert split.status_code == 200
     assert merged.json()["id"] == original["id"]
+
+
+def test_reconcile_tasks_uses_dashboard_session_scope():
+    from src.dashboard_api import _reconcile_tasks
+
+    with (
+        patch("src.dashboard_api._build_session_list", return_value=[]) as build,
+        patch("src.dashboard_api._get_task_store") as store,
+    ):
+        store.return_value.list.return_value = []
+        assert _reconcile_tasks() == []
+        build.assert_called_once_with(scope="dashboard")
 
 
 def test_obsidian_settings_are_persisted(client, tmp_path):
@@ -701,17 +713,58 @@ def test_pending_intake_request_is_retried_after_outbox_failure(client, tmp_path
     assert second.json()["tasks"][0]["achievement_status"] == "pending_intake"
 
 
+def test_coach_skip_closes_confirmation_without_generating_practice(client):
+    task_id = "aabb-1234"
+    task = {
+        "id": task_id,
+        "session_id": "session-1",
+        "source": "copilot",
+        "title": "Practice candidate",
+        "summary": "Practice candidate",
+        "cwd": "/project",
+        "start_date": "2026-12-08",
+        "last_activity_date": "2026-12-08",
+        "last_turn_index": 0,
+        "created_at": "2026-12-08T00:00:00+00:00",
+        "updated_at": "2026-12-08T00:00:00+00:00",
+        "status": "completed",
+        "achievement_status": "linked",
+        "coach_status": "needs_confirmation",
+    }
+    with patch("src.dashboard_api._get_task_store") as store:
+        store.return_value.get.return_value = task
+        store.return_value.set_coach_status.return_value = {
+            **task,
+            "coach_status": "skipped",
+        }
+        response = client.post(f"/api/task/{task_id}/coach/skip")
+
+    assert response.status_code == 200
+    assert response.json()["coach_status"] == "skipped"
+    store.return_value.set_coach_status.assert_called_once_with(task_id, "skipped")
+
+
 def test_manual_queue_retry_failure_preserves_pending_timestamp(client, tmp_path):
     task_db = tmp_path / "tasks.db"
     with (
         patch("src.dashboard_api.TASK_STORE_DB", str(task_db)),
-        patch("src.dashboard_api._read_dashboard_config", return_value={"achievement": {
-            "ledger_path": str(tmp_path / "ledger.md"),
-            "intake_outbox": str(tmp_path / "intake.jsonl"),
-        }}),
-        patch("src.dashboard_api._build_session_list", return_value=[{**ACTIVE_SESSION, "state": "idle"}]),
+        patch(
+            "src.dashboard_api._read_dashboard_config",
+            return_value={
+                "achievement": {
+                    "ledger_path": str(tmp_path / "ledger.md"),
+                    "intake_outbox": str(tmp_path / "intake.jsonl"),
+                }
+            },
+        ),
+        patch(
+            "src.dashboard_api._build_session_list",
+            return_value=[{**ACTIVE_SESSION, "state": "idle"}],
+        ),
         patch("src.dashboard_api.api_session_detail", side_effect=lambda _sid: _session_detail()),
-        patch("src.dashboard_api.AchievementBridge.enqueue_intake", side_effect=OSError("disk full")),
+        patch(
+            "src.dashboard_api.AchievementBridge.enqueue_intake", side_effect=OSError("disk full")
+        ),
     ):
         task = client.post("/api/tasks/sync").json()["tasks"][0]
         client.post(f"/api/task/{task['id']}/confirm")
@@ -723,6 +776,325 @@ def test_manual_queue_retry_failure_preserves_pending_timestamp(client, tmp_path
 
     assert retried["achievement_status"] == "pending_intake"
     assert retried["updated_at"] == pending["updated_at"]
+
+
+def test_intake_evaluation_session_does_not_create_review_tasks(tmp_path):
+    from src.dashboard_api import _reconcile_tasks
+
+    with patch("src.dashboard_api.TASK_STORE_DB", str(tmp_path / "tasks.db")):
+        assert (
+            _reconcile_tasks(
+                [
+                    {
+                        **ACTIVE_SESSION,
+                        "cwd": str(Path.home() / ".copilot" / "agenteye" / "intake-session"),
+                        "state": "idle",
+                        "turn_count": 5,
+                    }
+                ]
+            )
+            == []
+        )
+
+
+def test_negative_intake_receipt_closes_only_selected_pending_task(tmp_path):
+    from src.dashboard_api import _reconcile_achievement_handoff
+
+    outbox = tmp_path / "intake.jsonl"
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tmp_path / "tasks.db")),
+        patch(
+            "src.dashboard_api._read_dashboard_config",
+            return_value={
+                "achievement": {
+                    "intake_outbox": str(outbox),
+                    "ledger_path": str(tmp_path / "ledger"),
+                }
+            },
+        ),
+    ):
+        from src.dashboard_api import _get_task_store
+
+        store = _get_task_store()
+        ids = []
+        for session_id in ("first", "second"):
+            task = store.reconcile_session(
+                session_id=session_id,
+                source="copilot",
+                title="Task",
+                turn_index=0,
+                cwd="/project",
+                is_running=False,
+                session_state="idle",
+            )
+            store.confirm(task["id"])
+            ids.append(store.request_achievement_review(task["id"])["id"])
+        results = tmp_path / "intake.jsonl.results"
+        results.mkdir()
+        receipt = results / f"{ids[0]}.txt"
+        receipt.write_text("not_recorded\n", encoding="utf-8")
+        (results / f"{ids[1]}.txt").write_text("review_needed\n", encoding="utf-8")
+
+        _reconcile_achievement_handoff()
+        assert store.get(ids[0])["achievement_status"] == "skipped"
+        assert store.get(ids[1])["achievement_status"] == "pending_intake"
+        assert not receipt.exists()
+
+
+def test_recorded_intake_receipt_waits_for_ledger_receipt(tmp_path):
+    from src.dashboard_api import _reconcile_achievement_handoff
+
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tmp_path / "tasks.db")),
+        patch(
+            "src.dashboard_api._read_dashboard_config",
+            return_value={
+                "achievement": {
+                    "intake_outbox": str(tmp_path / "intake.jsonl"),
+                    "ledger_path": str(tmp_path / "ledger"),
+                }
+            },
+        ),
+    ):
+        from src.dashboard_api import _get_achievement_bridge, _get_task_store
+
+        store = _get_task_store()
+        task = store.reconcile_session(
+            session_id="first",
+            source="copilot",
+            title="Task",
+            turn_index=0,
+            cwd="/project",
+            is_running=False,
+            session_state="idle",
+        )
+        task = store.request_achievement_review(store.confirm(task["id"])["id"])
+        bridge = _get_achievement_bridge()
+        receipt = bridge.intake_result_path(task["id"])
+        assert receipt is not None
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text("recorded\n", encoding="utf-8")
+
+        _reconcile_achievement_handoff()
+        assert store.get(task["id"])["achievement_status"] == "pending_intake"
+        assert receipt.exists()
+
+        bridge.ledger_path.write_text(
+            f"### Recorded\n`{task['achievement_source_key']}`\n", encoding="utf-8"
+        )
+        _reconcile_achievement_handoff()
+        assert store.get(task["id"])["achievement_status"] == "linked"
+        assert not receipt.exists()
+
+
+def test_linked_achievement_collapses_matching_completed_task_duplicates(tmp_path):
+    from src.dashboard_api import _reconcile_achievement_handoff
+
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tmp_path / "tasks.db")),
+        patch(
+            "src.dashboard_api._read_dashboard_config",
+            return_value={
+                "achievement": {
+                    "intake_outbox": str(tmp_path / "intake.jsonl"),
+                    "ledger_path": str(tmp_path / "ledger"),
+                }
+            },
+        ),
+    ):
+        from src.dashboard_api import _get_achievement_bridge, _get_task_store
+
+        store = _get_task_store()
+        tasks = []
+        for turn in (0, 10):
+            task = store.reconcile_session(
+                session_id="same-session",
+                source="copilot",
+                title="Same logical work",
+                turn_index=turn,
+                cwd="/project",
+                is_running=False,
+                session_state="idle",
+            )
+            task = store.request_achievement_review(store.confirm(task["id"])["id"])
+            tasks.append(task)
+        bridge = _get_achievement_bridge()
+        bridge.ledger_path.write_text(
+            f"### Recorded\n`{tasks[1]['achievement_source_key']}`\n",
+            encoding="utf-8",
+        )
+        store.mark_achievement_linked(
+            tasks[1]["id"],
+            achievement_ref="### Recorded",
+        )
+
+        _reconcile_achievement_handoff()
+        latest = store.get(tasks[1]["id"])
+        older = store.get(tasks[0]["id"])
+
+        assert latest["achievement_status"] == "linked"
+        assert older["status"] == "merged"
+        assert older["merged_into"] == latest["id"]
+        assert older["achievement_status"] == "linked"
+
+
+def test_not_recorded_result_closes_matching_completed_task_duplicates(tmp_path):
+    from src.dashboard_api import _reconcile_achievement_handoff
+
+    with (
+        patch("src.dashboard_api.TASK_STORE_DB", str(tmp_path / "tasks.db")),
+        patch(
+            "src.dashboard_api._read_dashboard_config",
+            return_value={
+                "achievement": {
+                    "intake_outbox": str(tmp_path / "intake.jsonl"),
+                    "ledger_path": str(tmp_path / "ledger"),
+                }
+            },
+        ),
+    ):
+        from src.dashboard_api import _get_achievement_bridge, _get_task_store
+
+        store = _get_task_store()
+        tasks = []
+        for turn in (0, 10):
+            task = store.reconcile_session(
+                session_id="same-session",
+                source="copilot",
+                title="Same unverified work",
+                turn_index=turn,
+                cwd="/project",
+                is_running=False,
+                session_state="idle",
+            )
+            task = store.request_achievement_review(store.confirm(task["id"])["id"])
+            tasks.append(task)
+        bridge = _get_achievement_bridge()
+        receipt = bridge.intake_result_path(tasks[1]["id"])
+        assert receipt is not None
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text("not_recorded\n", encoding="utf-8")
+
+        _reconcile_achievement_handoff()
+
+        assert store.get(tasks[1]["id"])["achievement_status"] == "skipped"
+        assert store.get(tasks[0]["id"])["achievement_status"] == "skipped"
+
+
+def test_evaluation_launches_only_the_selected_queued_task(client, tmp_path):
+    task_id = "aabb-1234"
+    source_key = f"task:{task_id}"
+    task = {
+        "id": task_id,
+        "status": "completed",
+        "achievement_status": "pending_intake",
+        "achievement_source_key": source_key,
+        "summary": "PRIVATE TASK TEXT",
+    }
+    with (
+        patch("src.dashboard_api._get_task_store") as store,
+        patch("src.dashboard_api._get_achievement_bridge") as bridge,
+        patch("shutil.which", return_value="/usr/local/bin/copilot"),
+        patch("src.dashboard_api._launch_intake_console", create=True) as launch,
+    ):
+        store.return_value.get.return_value = task
+        bridge.return_value.intake_request_keys.return_value = {source_key, "task:bbbb"}
+        bridge.return_value.find_links.return_value = {}
+        bridge.return_value.intake_outbox = tmp_path / "intake.jsonl"
+        bridge.return_value.intake_result_path.return_value = tmp_path / "result.txt"
+        route = f"/api/task/{task_id}/achievement/evaluate"
+        response = client.post(route)
+        assert response.status_code == 202
+        prompt = launch.call_args.args[1]
+        assert "achievement-intake" in prompt and source_key in prompt
+        assert "请用中文回复" in prompt
+        assert "Obsidian Daily" in prompt
+        assert "Achievements Index" in prompt
+        assert "completed_at" in prompt
+        assert "started" in prompt
+        assert "不要使用评估当天" in prompt
+        assert "recorded | not_recorded | review_needed" in prompt
+        assert "请选择" in prompt
+        assert "只有证据充分且最终判定不应收录时" not in prompt
+        assert "task:bbbb" not in prompt and task["summary"] not in prompt
+        bridge.return_value.enqueue_intake.assert_not_called()
+
+        bridge.return_value.find_links.return_value = {source_key: ["existing entry"]}
+        assert client.post(route).status_code == 409
+        bridge.return_value.find_links.return_value = {}
+        bridge.return_value.intake_request_keys.return_value = set()
+        assert client.post(route).status_code == 409
+        launch.assert_called_once()
+
+
+def test_evaluation_queues_a_completed_candidate_before_launching(client):
+    candidate = {
+        "id": "aabb-1234",
+        "status": "completed",
+        "achievement_status": "candidate",
+        "achievement_source_key": "task:aabb-1234",
+    }
+    pending = {**candidate, "achievement_status": "pending_intake"}
+    with (
+        patch("src.dashboard_api._get_task_store") as store,
+        patch("src.dashboard_api._get_achievement_bridge") as bridge,
+        patch("shutil.which", return_value="/usr/local/bin/copilot"),
+        patch("src.dashboard_api._launch_intake_console", create=True) as launch,
+    ):
+        store.return_value.get.return_value = candidate
+        store.return_value.request_achievement_review.return_value = pending
+        bridge.return_value.find_links.return_value = {}
+        bridge.return_value.intake_request_keys.return_value = {"task:aabb-1234"}
+        bridge.return_value.enqueue_intake.return_value = True
+
+        response = client.post("/api/task/aabb-1234/achievement/evaluate")
+
+    assert response.status_code == 202
+    store.return_value.request_achievement_review.assert_called_once_with("aabb-1234")
+    bridge.return_value.enqueue_intake.assert_called_once_with(pending)
+    launch.assert_called_once()
+
+
+def test_intake_console_launch_enables_allow_all(monkeypatch):
+    import subprocess
+
+    from src.dashboard_api import _launch_intake_console
+
+    monkeypatch.setattr("src.dashboard_api.sys.platform", "linux")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    executable = "/usr/local/bin/copilot"
+    prompt = "Evaluate task:aabb-1234 only."
+    with (
+        patch("src.dashboard_api.Path.mkdir"),
+        patch("src.dashboard_api.shutil.which", return_value="/usr/bin/tmux"),
+        patch("src.dashboard_api.subprocess.run") as run,
+    ):
+        _launch_intake_console(executable, prompt)
+
+    assert run.call_args.kwargs["env"]["AGENTEYE_WSL_ARGS"] == subprocess.list2cmdline(
+        [
+            "--distribution",
+            "Ubuntu",
+            "--cd",
+            str(Path.home() / ".copilot" / "agenteye" / "intake-session"),
+            "--exec",
+            "/usr/bin/tmux",
+            "-L",
+            "agenteye-intake",
+            "-f",
+            "/dev/null",
+            "new-session",
+            "--",
+            "/bin/sh",
+            "-c",
+            'tmux -L agenteye-intake set-option destroy-unattached on && exec "$@"',
+            "agenteye-intake",
+            executable,
+            "--allow-all",
+            "--interactive",
+            prompt,
+        ],
+    )
 
 
 def test_coach_request_is_idempotent_after_success(client, tmp_path):

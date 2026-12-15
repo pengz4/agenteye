@@ -4,12 +4,15 @@ import json
 import os
 import signal
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.dashboard_api import (
     _build_session_list,
+    _is_internal_copilot_session,
+    _recent_session_ids,
     _sessions_from_events,
     build_restart_command,
     get_recent_activity,
@@ -270,6 +273,66 @@ class TestIndexRoute:
 
 
 class TestApiSessions:
+    @pytest.mark.parametrize(
+        "summary",
+        [
+            "Evaluate AgentEye Queue Request",
+            "Evaluate AgentEye Queued Request",
+            "Evaluate Achievement Intake Request",
+        ],
+    )
+    def test_legacy_intake_sessions_are_internal(self, summary):
+        assert _is_internal_copilot_session(
+            {
+                "id": "legacy-intake",
+                "source": "copilot",
+                "cwd": str(Path.home()),
+                "repository": None,
+                "branch": None,
+                "summary": summary,
+                "created_at": "2026-12-08T00:00:00Z",
+                "updated_at": "2026-12-08T00:10:00Z",
+                "turn_count": 3,
+            }
+        )
+
+    def test_dashboard_scope_hides_internal_intake_sessions(self, mock_db):
+        conn, db_path = mock_db
+        conn.execute(
+            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
+            (
+                "intake-session",
+                str(Path.home() / ".copilot" / "agenteye" / "intake-session"),
+                None,
+                None,
+                "Evaluate AgentEye Request",
+                "2026-12-08T00:00:00Z",
+                "2026-12-08T00:00:00Z",
+            ),
+        )
+        conn.commit()
+
+        with (
+            patch("src.dashboard_api.DB_PATH", db_path),
+            patch(
+                "src.dashboard_api.get_running_sessions",
+                return_value={"intake-session": ProcessInfo(pid=1, state="working")},
+            ),
+            patch("src.dashboard_api.get_session_event_data", return_value=EventData()),
+            patch("src.dashboard_api.get_claude_sessions", return_value=[]),
+            patch("src.dashboard_api.get_running_claude_sessions", return_value={}),
+            patch("src.dashboard_api.get_scout_sessions", return_value=[]),
+            patch("src.dashboard_api.get_running_scout_sessions", return_value={}),
+        ):
+            assert _build_session_list(scope="dashboard") == []
+
+        with (
+            patch("src.dashboard_api.DB_PATH", db_path),
+            patch("src.dashboard_api.get_claude_session_updates", return_value={}),
+            patch("src.dashboard_api.get_scout_session_updates", return_value={}),
+        ):
+            assert _recent_session_ids({"intake-session"}) == set()
+
     def test_dashboard_events_fallback_skips_old_transcript_reads(self, tmp_path):
         state_dir = tmp_path / "session-state"
         session_dir = state_dir / "old-session"

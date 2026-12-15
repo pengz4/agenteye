@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -338,6 +339,7 @@ def _build_session_list(
     except Exception:
         logger.exception("Error loading Scout sessions")
 
+    result = [session for session in result if not _is_internal_copilot_session(session)]
     visible_ids = {str(s.get("id")) for s in result if isinstance(s.get("id"), str)}
     hidden_ids = _get_hidden_session_ids(visible_ids=visible_ids)
     if hidden_ids:
@@ -838,6 +840,11 @@ def _sessions_from_events(
 # ── API Routes ───────────────────────────────────────────────────────────────
 
 _TEMP_SESSION_RE = re.compile(r"^/tmp/tmp[a-z0-9]{8}$", re.IGNORECASE)
+_INTAKE_PROMPT_PREFIX = "请使用 achievement-intake 技能。仅评估 AgentEye 队列中 source_key 为 "
+
+
+def _intake_session_dir() -> Path:
+    return Path.home() / ".copilot" / "agenteye" / "intake-session"
 
 
 def _is_internal_copilot_session(item: dict) -> bool:
@@ -849,6 +856,13 @@ def _is_internal_copilot_session(item: dict) -> bool:
     turn_count = int(item.get("turn_count") or 0)
     title = str(item.get("title") or item.get("summary") or "").strip()
     no_repository = not item.get("repository") and not item.get("branch")
+    normalized_title = title.casefold()
+
+    if Path(cwd) == _intake_session_dir() or any(
+        str(item.get(field) or "").startswith(_INTAKE_PROMPT_PREFIX)
+        for field in ("first_msg", "title", "summary")
+    ):
+        return True
 
     if (
         _TEMP_SESSION_RE.fullmatch(cwd)
@@ -864,6 +878,19 @@ def _is_internal_copilot_session(item: dict) -> bool:
         and turn_count <= 1
         and no_repository
         and _short_lived_internal_session(item)
+    ):
+        return True
+
+    if (
+        cwd in {str(Path.home()), str(_intake_session_dir())}
+        and no_repository
+        and normalized_title.startswith(
+            (
+                "evaluate agenteye queue request",
+                "evaluate agenteye queued request",
+                "evaluate achievement intake request",
+            )
+        )
     ):
         return True
 
@@ -914,6 +941,8 @@ def _internal_session_metadata(tasks: list[dict]) -> dict[str, dict]:
         rows = db.execute(
             "SELECT s.id, s.cwd, s.repository, s.branch, s.summary, "
             "s.created_at, s.updated_at, "
+            "(SELECT substr(t.user_message, 1, 160) FROM turns t "
+            "WHERE t.session_id = s.id AND t.turn_index = 0 LIMIT 1) AS first_msg, "
             "(SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_count "
             f"FROM sessions s WHERE s.id IN ({placeholders})",
             session_ids,
@@ -953,7 +982,7 @@ def _reconcile_tasks(sessions: list[dict] | None = None) -> list[dict]:
     """Map active CLI sessions to durable tasks and transition idle sessions."""
     store = _get_task_store()
     if sessions is None:
-        sessions = _build_session_list()
+        sessions = _build_session_list(scope="dashboard")
     by_session = {str(session["id"]): session for session in sessions}
     reconciled: list[dict] = []
 
@@ -1051,16 +1080,51 @@ def _reconcile_achievement_handoff() -> tuple[int, int]:
     linked_count = 0
     coach_count = 0
     mode = _coach_mode()
+    reviewable_tasks = _reviewable_tasks(store.list())
 
     with _task_sync_lock:
-        for task in _reviewable_tasks(store.list()):
+        for task in reviewable_tasks:
             source_key = task.get("achievement_source_key")
             if not source_key:
                 continue
             refs = links.get(str(source_key), [])
-            if refs and task["achievement_status"] != "linked":
-                task = store.mark_achievement_linked(task["id"], achievement_ref=refs[0])
-                linked_count += 1
+            if refs:
+                if task["achievement_status"] != "linked":
+                    task = store.mark_achievement_linked(task["id"], achievement_ref=refs[0])
+                    linked_count += 1
+                for duplicate in _matching_achievement_duplicates(task, reviewable_tasks):
+                    store.merge_achievement_duplicate(
+                        duplicate["id"],
+                        target_id=task["id"],
+                        achievement_status="linked",
+                        achievement_ref=refs[0],
+                    )
+                receipt = bridge.intake_result_path(task["id"])
+                if receipt is not None:
+                    try:
+                        if receipt.read_text(encoding="utf-8").strip() == "recorded":
+                            receipt.unlink()
+                    except FileNotFoundError:
+                        pass
+            if task["status"] == "completed" and task["achievement_status"] == "pending_intake":
+                receipt = bridge.intake_result_path(task["id"])
+                if receipt is not None:
+                    try:
+                        if receipt.read_text(encoding="utf-8").strip() == "not_recorded":
+                            task = store.skip_achievement(task["id"])
+                            for duplicate in _matching_achievement_duplicates(
+                                task, reviewable_tasks
+                            ):
+                                store.merge_achievement_duplicate(
+                                    duplicate["id"],
+                                    target_id=task["id"],
+                                    achievement_status="skipped",
+                                )
+                            receipt.unlink(missing_ok=True)
+                    except FileNotFoundError:
+                        pass
+                    except (OSError, UnicodeError):
+                        logger.debug("Could not reconcile intake result", exc_info=True)
             if task["status"] == "completed" and task["achievement_status"] == "candidate":
                 task = store.request_achievement_review(task["id"])
             if (
@@ -1105,6 +1169,26 @@ def _reconcile_achievement_handoff() -> tuple[int, int]:
     return linked_count, coach_count
 
 
+def _matching_achievement_duplicates(
+    task: dict[str, Any], tasks: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    summary = " ".join(str(task.get("summary") or task.get("title") or "").split()).casefold()
+    if not summary:
+        return []
+    return [
+        candidate
+        for candidate in tasks
+        if candidate["id"] != task["id"]
+        and candidate.get("session_id") == task.get("session_id")
+        and candidate.get("status") == "completed"
+        and candidate.get("achievement_status") in {"candidate", "pending_intake"}
+        and " ".join(
+            str(candidate.get("summary") or candidate.get("title") or "").split()
+        ).casefold()
+        == summary
+    ]
+
+
 @app.get("/api/sessions", response_model=list[SessionResponse])
 def api_sessions(scope: Literal["all", "dashboard"] = "all"):
     """List all sessions with enriched metadata."""
@@ -1118,8 +1202,28 @@ def _recent_session_ids(active_ids: set[str] | None = None) -> set[str]:
     try:
         db = get_db()
         try:
-            rows = db.execute("SELECT id, updated_at FROM sessions").fetchall()
-            updates.update({str(row["id"]): str(row["updated_at"] or "") for row in rows})
+            try:
+                rows = db.execute(
+                    "SELECT s.id, s.cwd, s.repository, s.branch, s.summary, "
+                    "s.created_at, s.updated_at, "
+                    "(SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_count "
+                    "FROM sessions s"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                try:
+                    rows = db.execute(
+                        "SELECT id, cwd, repository, branch, summary, created_at, updated_at "
+                        "FROM sessions"
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = db.execute("SELECT id, updated_at FROM sessions").fetchall()
+            updates.update(
+                {
+                    str(row["id"]): str(row["updated_at"] or "")
+                    for row in rows
+                    if not _is_internal_copilot_session({**dict(row), "source": "copilot"})
+                }
+            )
         finally:
             db.close()
     except FileNotFoundError:
@@ -1286,7 +1390,7 @@ def api_acknowledge_skill_feedback(fingerprint: str):
 @app.post("/api/tasks/sync", response_model=TaskSyncResponse)
 def api_tasks_sync():
     """Reconcile current sessions and publish changed tasks."""
-    sessions = _build_session_list()
+    sessions = _build_session_list(scope="dashboard")
     with _task_sync_lock:
         reconciled = _reconcile_tasks(sessions)
         obsidian_synced, obsidian_status = _sync_tasks_to_obsidian()
@@ -1442,6 +1546,122 @@ def api_task_achievement_skip(task_id: str):
         return JSONResponse({"error": str(exc)}, status_code=409)
 
 
+def _launch_intake_console(executable: str, prompt: str) -> None:
+    args = [executable, "--allow-all", "--interactive", prompt]
+    cwd = _intake_session_dir()
+    cwd.mkdir(parents=True, exist_ok=True)
+    options: dict[str, Any] = {"cwd": cwd}
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if sys.platform == "win32":
+        options["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+    elif sys.platform == "linux" and distro:
+        tmux = shutil.which("tmux")
+        if not tmux:
+            raise OSError("tmux is required for the WSL intake console")
+        argument_list = subprocess.list2cmdline(
+            [
+                "--distribution",
+                distro,
+                "--cd",
+                str(cwd),
+                "--exec",
+                tmux,
+                "-L",
+                "agenteye-intake",
+                "-f",
+                "/dev/null",
+                "new-session",
+                "--",
+                "/bin/sh",
+                "-c",
+                'tmux -L agenteye-intake set-option destroy-unattached on && exec "$@"',
+                "agenteye-intake",
+                *args,
+            ]
+        )
+        env = os.environ.copy()
+        env["AGENTEYE_WSL_ARGS"] = argument_list
+        env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "AGENTEYE_WSL_ARGS/w"]))
+        try:
+            subprocess.run(
+                [
+                    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    r"Start-Process -ErrorAction Stop -FilePath C:\Windows\System32\wsl.exe "
+                    "-ArgumentList $env:AGENTEYE_WSL_ARGS",
+                ],
+                env=env,
+                check=True,
+                timeout=10,
+                capture_output=True,
+            )
+        except subprocess.SubprocessError as exc:
+            raise OSError("Windows could not launch WSL") from exc
+        return
+    else:
+        raise OSError("No supported interactive console")
+
+    process = subprocess.Popen(args, **options)
+    threading.Thread(target=process.wait, daemon=True).start()
+
+
+@app.post("/api/task/{task_id}/achievement/evaluate", status_code=202)
+def api_task_achievement_evaluate(task_id: str):
+    store = _get_task_store()
+    task = store.get(task_id)
+    if task is None:
+        return JSONResponse({"error": "Task not found"}, status_code=404)
+    key = task.get("achievement_source_key")
+    if (
+        task["status"] != "completed"
+        or task["achievement_status"] not in {"candidate", "pending_intake"}
+        or not isinstance(key, str)
+        or key != f"task:{task_id}"
+        or not re.fullmatch(r"task:[0-9a-f-]+", key)
+    ):
+        return JSONResponse({"error": "Task is not ready for evaluation"}, status_code=409)
+    try:
+        bridge = _get_achievement_bridge()
+        if key in bridge.find_links():
+            return JSONResponse({"error": "Achievement is already recorded"}, status_code=409)
+        if task["achievement_status"] == "candidate":
+            task = store.request_achievement_review(task_id)
+            bridge.enqueue_intake(task)
+        if key not in bridge.intake_request_keys():
+            return JSONResponse({"error": "Intake request is not queued"}, status_code=409)
+        executable = shutil.which("copilot")
+        if not executable:
+            raise OSError("Copilot CLI not found")
+        result_path = bridge.intake_result_path(task_id)
+        assert result_path is not None
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt = (
+            f"{_INTAKE_PROMPT_PREFIX}{key} 的请求。"
+            f"请从 {json.dumps(str(bridge.intake_outbox), ensure_ascii=False)} 读取指定请求。"
+            "收录前请核实证据并检查成果账本是否已有对应记录。不要处理其他请求。"
+            "评估完成后请选择符合事实的状态: recorded | not_recorded | review_needed。"
+            "请在以下回执文件中只写所选状态名称: "
+            f"{json.dumps(str(result_path), ensure_ascii=False)}。"
+            "recorded 仅在账本收录成功后使用。review_needed 用于证据不足、评估中断或需用户确认。"
+            "not_recorded 用于评估完成且明确不应收录。不要猜测状态。"
+            "若状态为 recorded 必须同时更新 ACHIEVEMENT_LOG、对应日期的 Obsidian Daily "
+            "和 Achievements Index。其他状态不要写入这些文件。"
+            "对应日期必须取自队列请求的 completed_at。若 completed_at 缺失则使用 started。"
+            "不要使用评估当天的日期。也不要只更新 Index 而跳过对应 Daily note。"
+            "请用中文回复。需要我确认的事项和最终评估结果也请用中文说明。"
+        )
+        _launch_intake_console(executable, prompt)
+    except OSError:
+        logger.debug("Could not open interactive achievement evaluation", exc_info=True)
+        return JSONResponse(
+            {"error": "Could not open a Copilot terminal."},
+            status_code=503,
+        )
+    return {"success": True}
+
+
 @app.post("/api/task/{task_id}/coach/request", response_model=TaskResponse)
 def api_task_coach_request(task_id: str):
     with _task_sync_lock:
@@ -1465,6 +1685,28 @@ def api_task_coach_request(task_id: str):
             )
         _get_achievement_bridge().apply_coach_policy(task, "auto")
         return store.set_coach_status(task_id, "pending")
+
+
+@app.post("/api/task/{task_id}/coach/skip", response_model=TaskResponse)
+def api_task_coach_skip(task_id: str):
+    with _task_sync_lock:
+        store = _get_task_store()
+        task = store.get(task_id)
+        if task is None:
+            return JSONResponse({"error": "Task not found"}, status_code=404)
+        if task["achievement_status"] != "linked":
+            return JSONResponse(
+                {"error": "Coach confirmation requires a linked achievement"},
+                status_code=409,
+            )
+        if task["coach_status"] in {"pending", "generated", "skipped"}:
+            return task
+        if task["coach_status"] != "needs_confirmation":
+            return JSONResponse(
+                {"error": "Coach practice is not awaiting confirmation"},
+                status_code=409,
+            )
+        return store.set_coach_status(task_id, "skipped")
 
 
 @app.get("/api/session/{session_id:path}/plan", response_model=PlanResponse)

@@ -108,6 +108,11 @@ class AchievementBridge:
         with self._lock:
             return self._read_keys(self.intake_outbox)
 
+    def intake_result_path(self, task_id: str) -> Path | None:
+        if not re.fullmatch(r"[0-9a-f-]+", task_id):
+            return None
+        return self.intake_outbox.with_name(self.intake_outbox.name + ".results") / f"{task_id}.txt"
+
     def apply_coach_policy(self, task: dict[str, Any], mode: str) -> str:
         """Return the next Coach state and optionally queue one downstream request."""
         if mode not in {"off", "ask", "auto"}:

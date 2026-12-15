@@ -90,7 +90,7 @@ def test_attention_counts_blocked_and_awaiting_tasks_but_not_completed_review():
     assert result["counts"]["task_reviews"] == 2
 
 
-def test_attention_counts_only_confirmed_missing_intake_after_sync_grace():
+def test_attention_counts_all_achievement_intake_pending_work():
     result = _overview(
         tasks=[
             _task(achievement_status="candidate"),
@@ -105,8 +105,8 @@ def test_attention_counts_only_confirmed_missing_intake_after_sync_grace():
         intake_keys={"task:aaa"},
     )
 
-    assert result["counts"]["achievement_pending"] == 1
-    assert result["total_actionable"] == 1
+    assert result["counts"]["achievement_pending"] == 4
+    assert result["total_actionable"] == 4
     assert "task:abc" not in json.dumps(result)
 
 
@@ -303,10 +303,10 @@ def test_attention_endpoint_survives_unreadable_achievement_outbox(client):
         response = client.get("/api/attention")
 
     assert response.status_code == 200
-    assert response.json()["counts"]["achievement_pending"] == 0
+    assert response.json()["counts"]["achievement_pending"] == 1
 
 
-def test_queued_intake_is_visible_in_tasks_but_not_actionable_in_today(client):
+def test_queued_intake_is_visible_in_tasks_and_actionable_in_today(client):
     store = MagicMock()
     store.list.return_value = [
         _pending(
@@ -335,7 +335,8 @@ def test_queued_intake_is_visible_in_tasks_but_not_actionable_in_today(client):
         attention = client.get("/api/attention")
 
     assert tasks.json()[0]["achievement_intake_state"] == "queued"
-    assert attention.json()["total_actionable"] == 0
+    assert attention.json()["counts"]["achievement_pending"] == 1
+    assert attention.json()["total_actionable"] == 1
     assert "task:abc" not in attention.text
 
 

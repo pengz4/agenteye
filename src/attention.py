@@ -22,8 +22,8 @@ _ITEMS: dict[str, dict[str, str]] = {
     },
     "achievement_pending": {
         "severity": "attention",
-        "label": "Achievement requests not queued",
-        "detail": "Open the Achievement queue and retry queueing these requests.",
+        "label": "Achievement intake pending",
+        "detail": "Review queued achievements and resume any request that still needs intake.",
         "target": "#tasks?queue=achievement",
     },
     "coach_pending": {
@@ -86,7 +86,7 @@ def _count_tasks(
         ),
         "achievement_pending": sum(
             task.get("status") == "completed"
-            and achievement_intake_state(task, intake_keys, now) == "not_queued"
+            and task.get("achievement_status") in {"candidate", "pending_intake"}
             for task in tasks
         ),
         "coach_pending": sum(task.get("coach_status") == "needs_confirmation" for task in tasks),
